@@ -2,8 +2,8 @@
 // from Static Assets (public/) on the same origin. Zero CORS.
 
 import {
-  type Env, type Role, verifyPin, issueToken, verifyToken, tokenFromRequest,
-  rateLimited, signAssetPath, verifyAssetSig,
+  type Env, type Role, verifyPin, issueToken, verifyToken, revokeToken,
+  tokenFromRequest, rateLimited, signAssetPath, verifyAssetSig,
 } from "./auth";
 import { buildFtsQuery, codeKey, normalizeArabic, widthHintFromQuery } from "./arabic";
 import { getVision, matchFamilies, DEMO_VISION } from "./vision";
@@ -141,7 +141,8 @@ async function login(env: Env, req: Request): Promise<Response> {
   });
 }
 
-function logout(req: Request): Response {
+async function logout(env: Env, req: Request): Promise<Response> {
+  await revokeToken(env, tokenFromRequest(req)).catch(() => false);
   const secure = new URL(req.url).protocol === "https:" ? "; Secure" : "";
   return json({ ok: true }, 200, {
     "Set-Cookie": `bardlens_session=; Path=/; HttpOnly; SameSite=Lax${secure}; Max-Age=0`,
@@ -252,6 +253,69 @@ const PATCHABLE = ["cost_price", "wholesale_price", "retail_price",
 const STOCK_STATUS_ALLOWLIST = ["متوفر", "غير متوفر", "قريبا"] as const;
 const PRICE_FIELDS = ["cost_price", "wholesale_price", "retail_price", "min_price"] as const;
 const MAX_PRICE = 10_000_000;
+const MAX_STOCK_QTY = 1_000_000;
+const MAX_WARRANTY_MONTHS = 240;
+
+export function validatePrice(
+  v: unknown,
+  opts?: { parseFormatted?: boolean },
+): { ok: true; value: number | null } | { ok: false } {
+  if (v === null) return { ok: true, value: null };
+  if (opts?.parseFormatted) {
+    const p = parsePrice(v);
+    return p !== undefined ? { ok: true, value: p } : { ok: false };
+  }
+  let n: number;
+  if (typeof v === "number") {
+    n = v;
+  } else if (typeof v === "string") {
+    const trimmed = v.trim();
+    if (!trimmed || /^[-−–]/.test(trimmed)) return { ok: false };
+    n = Number(trimmed);
+  } else {
+    return { ok: false };
+  }
+  return Number.isFinite(n) && n > 0 && n <= MAX_PRICE
+    ? { ok: true, value: n }
+    : { ok: false };
+}
+
+export function validateStockQty(
+  v: unknown,
+): { ok: true; value: number | null } | { ok: false } {
+  if (v === null) return { ok: true, value: null };
+  const n = typeof v === "number"
+    ? v
+    : (typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);
+  return Number.isFinite(n) && n >= 0 && n <= MAX_STOCK_QTY && Number.isInteger(n)
+    ? { ok: true, value: n }
+    : { ok: false };
+}
+
+export function validateWarrantyMonths(
+  v: unknown,
+): { ok: true; value: number | null } | { ok: false } {
+  if (v === null) return { ok: true, value: null };
+  const n = typeof v === "number"
+    ? v
+    : (typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);
+  return Number.isFinite(n) && n >= 0 && n <= MAX_WARRANTY_MONTHS && Number.isInteger(n)
+    ? { ok: true, value: n }
+    : { ok: false };
+}
+
+export function validateStockStatus(
+  v: unknown,
+): { ok: true; value: string | null } | { ok: false } {
+  if (v === null) return { ok: true, value: null };
+  if (
+    typeof v === "string" &&
+    (STOCK_STATUS_ALLOWLIST as readonly string[]).includes(v)
+  ) {
+    return { ok: true, value: v };
+  }
+  return { ok: false };
+}
 
 export function validateProductPatch(
   raw: Row,
@@ -259,52 +323,24 @@ export function validateProductPatch(
   const patch: Row = {};
   for (const field of PRICE_FIELDS) {
     if (!(field in raw)) continue;
-    if (raw[field] === null) {
-      patch[field] = null;
-      continue;
-    }
-    const v = raw[field];
-    const n = typeof v === "number" ? v : (typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);
-    if (!Number.isFinite(n) || n <= 0 || n > MAX_PRICE) {
-      return { ok: false, error: `${field}_must_be_positive` };
-    }
-    patch[field] = n;
+    const res = validatePrice(raw[field]);
+    if (!res.ok) return { ok: false, error: `${field}_must_be_positive` };
+    patch[field] = res.value;
   }
   if ("stock_qty" in raw) {
-    if (raw.stock_qty === null) {
-      patch.stock_qty = null;
-    } else {
-      const v = raw.stock_qty;
-      const sq = typeof v === "number" ? v : (typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);
-      if (!Number.isFinite(sq) || sq < 0 || sq > 1_000_000 || !Number.isInteger(sq)) {
-        return { ok: false, error: "stock_qty_must_be_non_negative_integer" };
-      }
-      patch.stock_qty = sq;
-    }
+    const res = validateStockQty(raw.stock_qty);
+    if (!res.ok) return { ok: false, error: "stock_qty_must_be_non_negative_integer" };
+    patch.stock_qty = res.value;
   }
   if ("warranty_months" in raw) {
-    if (raw.warranty_months === null) {
-      patch.warranty_months = null;
-    } else {
-      const v = raw.warranty_months;
-      const wm = typeof v === "number" ? v : (typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);
-      if (!Number.isFinite(wm) || wm < 0 || wm > 240 || !Number.isInteger(wm)) {
-        return { ok: false, error: "invalid_warranty_months" };
-      }
-      patch.warranty_months = wm;
-    }
+    const res = validateWarrantyMonths(raw.warranty_months);
+    if (!res.ok) return { ok: false, error: "invalid_warranty_months" };
+    patch.warranty_months = res.value;
   }
   if ("stock_status" in raw) {
-    if (raw.stock_status === null) {
-      patch.stock_status = null;
-    } else if (
-      typeof raw.stock_status === "string" &&
-      (STOCK_STATUS_ALLOWLIST as readonly string[]).includes(raw.stock_status)
-    ) {
-      patch.stock_status = raw.stock_status;
-    } else {
-      return { ok: false, error: "invalid_stock_status" };
-    }
+    const res = validateStockStatus(raw.stock_status);
+    if (!res.ok) return { ok: false, error: "invalid_stock_status" };
+    patch.stock_status = res.value;
   }
   if ("notes_ar" in raw) {
     if (raw.notes_ar === null) {
@@ -384,50 +420,56 @@ async function importPrices(env: Env, req: Request): Promise<Response> {
   const now = new Date().toISOString();
   let updated = 0, unchanged = 0;
   const unknown: string[] = [];
+  const rejected: { sku: string; field: string }[] = [];
   const stmts: D1PreparedStatement[] = [];
   for (const r of body.rows.slice(0, 1000)) {
     const sku = String(r.sku_code || "");
     if (!sku) continue;
     const cur = bySku.get(sku);
     if (!cur) { unknown.push(sku); continue; }
-    // stock_qty follows the same integer discipline as PATCH: an
-    // invalid value is ignored for that row, never truncated.
     const row = { ...r };
-    if (row.stock_qty !== undefined && row.stock_qty !== null) {
-      const sq = Number(row.stock_qty);
-      if (!Number.isFinite(sq) || sq < 0 || !Number.isInteger(sq)) {
+    if (row.stock_qty !== undefined) {
+      const res = validateStockQty(row.stock_qty);
+      if (!res.ok) {
         delete row.stock_qty;
+        rejected.push({ sku, field: "stock_qty" });
       } else {
-        row.stock_qty = sq;
+        row.stock_qty = res.value;
       }
     }
-    // Prices use the price-sheet parser; invalid values are dropped
-    // for that field instead of being written. The explicit negative
-    // guard matters because parsePrice strips punctuation from
-    // strings and would otherwise turn "-5" into 5.
     for (const f of ["cost_price", "wholesale_price",
                      "retail_price"] as const) {
       if (row[f] === undefined) continue;
-      const raw = row[f];
-      const p = typeof raw === "string" && raw.trim().startsWith("-")
-        ? undefined : parsePrice(raw);
-      if (p === undefined) delete row[f];
-      else row[f] = p;
+      const res = validatePrice(row[f], { parseFormatted: true });
+      if (!res.ok) {
+        delete row[f];
+        rejected.push({ sku, field: f });
+      } else {
+        row[f] = res.value;
+      }
     }
-    if (row.stock_status !== undefined &&
-        !["متوفر", "غير متوفر", "قريبا"].includes(
-          String(row.stock_status))) {
-      delete row.stock_status;
+    if (row.stock_status !== undefined) {
+      const res = validateStockStatus(row.stock_status);
+      if (!res.ok) {
+        delete row.stock_status;
+        rejected.push({ sku, field: "stock_status" });
+      } else {
+        row.stock_status = res.value;
+      }
     }
     if (row.warranty_months !== undefined) {
-      const raw = row.warranty_months;
-      const wm = typeof raw === "number" ||
-          (typeof raw === "string" && raw.trim() !== "")
-        ? Number(raw) : NaN;
-      if (!Number.isFinite(wm) || wm < 0 || !Number.isInteger(wm)) {
+      const res = validateWarrantyMonths(row.warranty_months);
+      if (!res.ok) {
         delete row.warranty_months;
+        rejected.push({ sku, field: "warranty_months" });
       } else {
-        row.warranty_months = wm;
+        row.warranty_months = res.value;
+      }
+    }
+    if (row.notes_ar !== undefined && row.notes_ar !== null) {
+      if (typeof row.notes_ar !== "string" || row.notes_ar.length > 2000) {
+        delete row.notes_ar;
+        rejected.push({ sku, field: "notes_ar" });
       }
     }
     const changed = fields.some(
@@ -446,7 +488,7 @@ async function importPrices(env: Env, req: Request): Promise<Response> {
   for (let i = 0; i < stmts.length; i += 50) {
     await env.DB.batch(stmts.slice(i, i + 50));
   }
-  return json({ updated, unchanged, unknown });
+  return json({ updated, unchanged, unknown, ...(rejected.length ? { rejected } : {}) });
 }
 
 // ---------------- settings ----------------
@@ -782,7 +824,7 @@ async function route(
       return err(403, "csrf_origin_mismatch");
     }
     if (path === "/api/auth/login" && req.method === "POST") return login(env, req);
-    if (path === "/api/auth/logout" && req.method === "POST") return logout(req);
+    if (path === "/api/auth/logout" && req.method === "POST") return logout(env, req);
     // Assets do their own auth (session token OR signed URL) — must run
     // before the global gate below.
     if (path.startsWith("/api/assets/") && req.method === "GET") {

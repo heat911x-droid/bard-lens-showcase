@@ -12,6 +12,7 @@
 import type { Env } from "./auth";
 import { codeKey, fuzzyBestKey } from "./arabic";
 import { cleanKey, isSameZoneWorkersDev } from "./llm";
+import { parsePrice } from "./pricesheet";
 
 export interface Fingerprint {
   equipment_type: string | null;
@@ -558,15 +559,13 @@ async function callWorkersAIText(
 
 export interface PricePair { sku: string; retail_price: number }
 
-function validatePairs(arr: unknown[]): PricePair[] {
+export function validatePairs(arr: unknown[]): PricePair[] {
   const out: PricePair[] = [];
   for (const item of arr) {
     const r = (item ?? {}) as Record<string, unknown>;
     const sku = String(r.sku ?? "").trim();
-    const price = typeof r.retail_price === "number"
-      ? r.retail_price : Number(String(r.retail_price ?? "").replace(/[^0-9.]/g, ""));
-    if (sku && sku.length <= 40 && Number.isFinite(price) &&
-        price > 0 && price <= 10_000_000) {
+    const price = parsePrice(r.retail_price);
+    if (sku && sku.length <= 40 && price !== undefined) {
       out.push({ sku, retail_price: price });
     }
     if (out.length >= 100) break;

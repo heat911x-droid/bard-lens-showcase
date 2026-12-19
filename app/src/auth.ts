@@ -114,14 +114,13 @@ async function hmac(secret: string, data: string): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(data)));
 }
 
-export async function issueToken(env: Env, role: Role): Promise<string> {
-  const payload = { role, exp: Math.floor(Date.now() / 1000) + 12 * 3600 };
-  const body = b64url(enc.encode(JSON.stringify(payload)));
-  const sig = b64url(await hmac(env.SESSION_SECRET || "", body));
-  return `${body}.${sig}`;
+interface TokenPayload {
+  role: Role;
+  exp: number;
+  jti?: string;
 }
 
-export async function verifyToken(env: Env, token: string | null): Promise<Role | null> {
+async function parseVerifiedToken(env: Env, token: string | null): Promise<TokenPayload | null> {
   if (!token || !env.SESSION_SECRET) return null;
   const [body, sig] = token.split(".");
   if (!body || !sig) return null;
@@ -131,12 +130,57 @@ export async function verifyToken(env: Env, token: string | null): Promise<Role 
   for (let i = 0; i < sig.length; i++) diff |= sig.charCodeAt(i) ^ expected.charCodeAt(i);
   if (diff !== 0) return null;
   try {
-    const payload = JSON.parse(new TextDecoder().decode(b64urlDecode(body)));
-    if (payload.exp < Math.floor(Date.now() / 1000)) return null;
-    return payload.role === "owner" || payload.role === "sales" ? payload.role : null;
+    const payload = JSON.parse(new TextDecoder().decode(b64urlDecode(body))) as {
+      role?: unknown;
+      exp?: unknown;
+      jti?: unknown;
+    };
+    if (payload.role !== "owner" && payload.role !== "sales") return null;
+    if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp)) return null;
+    const jti = typeof payload.jti === "string" && payload.jti ? payload.jti : undefined;
+    return { role: payload.role, exp: payload.exp, jti };
   } catch {
     return null;
   }
+}
+
+export async function issueToken(env: Env, role: Role): Promise<string> {
+  const payload = {
+    role,
+    exp: Math.floor(Date.now() / 1000) + 12 * 3600,
+    jti: crypto.randomUUID(),
+  };
+  const body = b64url(enc.encode(JSON.stringify(payload)));
+  const sig = b64url(await hmac(env.SESSION_SECRET || "", body));
+  return `${body}.${sig}`;
+}
+
+export async function revokeToken(env: Env, token: string | null): Promise<boolean> {
+  if (!env.KV) return false;
+  const payload = await parseVerifiedToken(env, token);
+  if (!payload || !payload.jti) return false;
+  const remaining = Math.floor(payload.exp - Math.floor(Date.now() / 1000));
+  if (remaining <= 0) return true;
+  await env.KV.put(`revoked_jti:${payload.jti}`, "1", {
+    expirationTtl: Math.max(60, remaining),
+  });
+  return true;
+}
+
+export async function verifyToken(env: Env, token: string | null): Promise<Role | null> {
+  const payload = await parseVerifiedToken(env, token);
+  if (!payload) return null;
+  if (payload.exp < Math.floor(Date.now() / 1000)) return null;
+  if (payload.jti) {
+    if (!env.KV) return null;
+    try {
+      const revoked = await env.KV.get(`revoked_jti:${payload.jti}`);
+      if (revoked !== null) return null;
+    } catch {
+      return null;
+    }
+  }
+  return payload.role;
 }
 
 export function tokenFromRequest(req: Request): string | null {

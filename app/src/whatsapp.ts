@@ -834,6 +834,28 @@ async function tenantCurrency(env: Env): Promise<string> {
   }
 }
 
+export async function getTenantVatRate(
+  env: Env, tenant: string = TENANT,
+): Promise<number> {
+  try {
+    const row = await env.DB.prepare(
+      "SELECT vat_rate FROM tenants WHERE id=?").bind(tenant).first();
+    const rate = row?.vat_rate;
+    if (typeof rate === "number" && Number.isFinite(rate) &&
+        rate >= 0 && rate <= 0.40) {
+      return rate;
+    }
+    return 0.15;
+  } catch {
+    return 0.15;
+  }
+}
+
+function vatPctLabel(vatRate: number): string {
+  const pct = Math.round(vatRate * 10000) / 100;
+  return `${pct}%`;
+}
+
 // ---------- smart multi-strategy retrieval ----------
 // The bot must understand showroom Arabic, not just keywords: explicit
 // SKU codes (possibly several, for comparisons), colloquial synonyms,
@@ -943,8 +965,10 @@ export function verifyAndSanitizeReply(
   grounded: { rows: Row[]; contextText: string; userText: string;
               role: Role; choices?: string[];
               ident?: StaffIdentity | null;
-              ownerAddresses?: string[] },
+              ownerAddresses?: string[];
+              vatRate?: number },
 ): { ok: true; text: string } | { ok: false; reason: string } {
+  const vatFactor = 1 + (grounded.vatRate ?? 0.15);
   let text = String(raw || "");
   text = text.replace(/<think>[\s\S]*?<\/think>/gi, "");
   text = text.replace(/^\s*#{1,6}\s+/gm, "");
@@ -986,7 +1010,7 @@ export function verifyAndSanitizeReply(
   for (const p of grounded.rows) {
     if (typeof p.retail_price === "number") {
       allowed.add(p.retail_price);
-      allowed.add(Math.round(p.retail_price * 1.15));
+      allowed.add(Math.round(p.retail_price * vatFactor));
     }
     // The negotiation floor is owner-only grounding: for sales it
     // must neither legitimize a price nor slip past the leak gate.
@@ -998,7 +1022,7 @@ export function verifyAndSanitizeReply(
         for (const v of vs) {
           if (typeof v?.retail_price === "number") {
             allowed.add(v.retail_price);
-            allowed.add(Math.round(v.retail_price * 1.15));
+            allowed.add(Math.round(v.retail_price * vatFactor));
           }
           // Pre-25% base_price is owner-only — NEVER whitelist for sales.
           if (grounded.role === "owner" &&
@@ -1045,7 +1069,7 @@ export function verifyAndSanitizeReply(
       const publicNums = new Set<number>();
       if (typeof p.retail_price === "number") {
         publicNums.add(p.retail_price);
-        publicNums.add(Math.round(p.retail_price * 1.15));
+        publicNums.add(Math.round(p.retail_price * vatFactor));
       }
       try {
         const vs = JSON.parse(String(p.variants_json || "[]"));
@@ -1053,7 +1077,7 @@ export function verifyAndSanitizeReply(
           for (const v of vs) {
             if (typeof v?.retail_price === "number") {
               publicNums.add(v.retail_price);
-              publicNums.add(Math.round(v.retail_price * 1.15));
+              publicNums.add(Math.round(v.retail_price * vatFactor));
             }
           }
         }
@@ -1635,7 +1659,9 @@ function featsOf(p: Row): string[] {
   return [];
 }
 
-function contextLine(p: Row, currency: string, siblings: string[] = []): string {
+function contextLine(
+  p: Row, currency: string, siblings: string[] = [], vatRate = 0.15,
+): string {
   const mode = MODE_AR[String(p.cooling_mode)] || String(p.cooling_mode);
   const featsArr = featsOf(p);
   const feats = featsArr.length
@@ -1660,7 +1686,7 @@ function contextLine(p: Row, currency: string, siblings: string[] = []): string 
   // stale the moment staff run a سعر update.
   if (typeof p.retail_price === "number") {
     prices.push(
-      `سعر البيع شامل الضريبة 15%: ${Math.round(p.retail_price * 1.15)} ${currency}`);
+      `سعر البيع شامل الضريبة ${vatPctLabel(vatRate)}: ${Math.round(p.retail_price * (1 + vatRate))} ${currency}`);
   }
   // Negotiation floor (owner-set): stripForRole removes it for
   // sales upstream, so this line can only appear in owner context.
@@ -1880,11 +1906,13 @@ async function buildReport(env: Env): Promise<string> {
 /** Clean customer-ready caption for Quick Action 5: model,
  * category, dimensions, headline features, retail + VAT-inclusive
  * price. NEVER cost/wholesale/min_price or staff footers. */
-function customerCaption(p: Row, currency: string): string {
+function customerCaption(
+  p: Row, currency: string, vatRate = 0.15,
+): string {
   const featsArr = featsOf(p);
   const price = typeof p.retail_price === "number"
     ? `سعر البيع: ${fmt(p.retail_price)} ${currency} (قبل الضريبة)\n` +
-      `شامل الضريبة 15%: ${fmt(Math.round(p.retail_price * 1.15))} ${currency}`
+      `شامل الضريبة ${vatPctLabel(vatRate)}: ${fmt(Math.round(p.retail_price * (1 + vatRate)))} ${currency}`
     : "السعر: عند الاستفسار";
   return `*${p.sku_code}*\n${p.category_ar || ""}\n` +
     `الأبعاد: ${dimsText(p)}\n` +
@@ -1897,7 +1925,7 @@ function customerCaption(p: Row, currency: string): string {
  * object, R2 error, Green timeout) so the caller falls back to the
  * caption as plain text — the staff member always gets an answer. */
 async function sendProductPhoto(
-  env: Env, chatId: string, p: Row, currency: string,
+  env: Env, chatId: string, p: Row, currency: string, vatRate = 0.15,
 ): Promise<boolean> {
   const path = (typeof p.page_image_path === "string" &&
       p.page_image_path) ||
@@ -1909,7 +1937,8 @@ async function sendProductPhoto(
     const buf = await obj.arrayBuffer();
     if (!buf.byteLength) return false;
     return await greenSendFileBytes(env, chatId,
-      `${String(p.sku_code)}.webp`, buf, customerCaption(p, currency));
+      `${String(p.sku_code)}.webp`, buf,
+      customerCaption(p, currency, vatRate));
   } catch {
     return false;
   }
@@ -2059,6 +2088,7 @@ async function conversationalReply(
   mem: WaMemory, currency: string, channel = "text",
   quotedKeys: string[] = [],
   startedAt: number = Date.now(),
+  vatRate = 0.15,
 ): Promise<{
   reply: string; context: Row[]; choices: string[]; pinnedFollowUp: boolean;
 }> {
@@ -2178,7 +2208,7 @@ async function conversationalReply(
   const stripped = context.map((p) => stripForRole(p, role));
   const contextText = stripped.length
     ? stripped.map((p) => contextLine(p, currency,
-        siblingCodes.get(String(p.sku_code)) || [])).join("\n")
+        siblingCodes.get(String(p.sku_code)) || [], vatRate)).join("\n")
     : "لا توجد بيانات مطابقة في الكتالوج لهذا الطلب.";
   const snapshot = await catalogSnapshot(env, role);
   // SINGLE SOURCE OF TRUTH for numbered menus: for a broad query
@@ -2227,7 +2257,7 @@ async function conversationalReply(
     // numbering NEVER reaches the staff member.
     const v = verifyAndSanitizeReply(llm.text, {
       rows: context, contextText, userText: text, role, choices,
-      ident, ownerAddresses });
+      ident, ownerAddresses, vatRate });
     if (v.ok) return { reply: v.text, context, choices, pinnedFollowUp };
     await reportError(env, {
       subsystem: "llm", route: "whatsapp verifier",
@@ -2241,7 +2271,7 @@ async function conversationalReply(
     if (retry.text) {
       const v2 = verifyAndSanitizeReply(retry.text, {
         rows: context, contextText, userText: text, role, choices,
-        ident, ownerAddresses });
+        ident, ownerAddresses, vatRate });
       if (v2.ok) return { reply: v2.text, context, choices, pinnedFollowUp };
     }
   }
@@ -2316,6 +2346,7 @@ async function photoSalesReply(
   mem: WaMemory, currency: string,
   vision: VisionResult, matchType: string, candidates: Row[],
   startedAt: number = Date.now(),
+  vatRate = 0.15,
 ): Promise<{ reply: string; choices: string[] }> {
   const deadlineAt = startedAt + 25_000;
   const choices = candidates.slice(0, 3).map((p) => String(p.sku_code));
@@ -2323,7 +2354,7 @@ async function photoSalesReply(
   const contextText = candidates
     .map((p) => stripForRole(p, role))
     .map((p) => contextLine(p, currency,
-      allCodes.filter((c) => c !== String(p.sku_code)).slice(0, 6)))
+      allCodes.filter((c) => c !== String(p.sku_code)).slice(0, 6), vatRate))
     .join("\n");
   const fp = vision.fingerprint;
   const fpPairs: [string, unknown][] = [
@@ -2373,7 +2404,7 @@ async function photoSalesReply(
     // by the deterministic candidate list below.
     const v = verifyAndSanitizeReply(llm.text, {
       rows: candidates, contextText,
-      userText: "[صورة منتج]", role, choices, ident, ownerAddresses });
+      userText: "[صورة منتج]", role, choices, ident, ownerAddresses, vatRate });
     if (v.ok) return { reply: v.text, choices };
     await reportError(env, {
       subsystem: "llm", route: "whatsapp photo verifier",
@@ -2384,7 +2415,7 @@ async function photoSalesReply(
     if (retry.text) {
       const v2 = verifyAndSanitizeReply(retry.text, {
         rows: candidates, contextText,
-        userText: "[صورة منتج]", role, choices, ident, ownerAddresses });
+        userText: "[صورة منتج]", role, choices, ident, ownerAddresses, vatRate });
       if (v2.ok) return { reply: v2.text, choices };
     }
   }
@@ -2407,27 +2438,56 @@ async function photoSalesReply(
  * on any failure — the caller answers with a "couldn't hear it"
  * reply instead of guessing. Test hook: x-test-whisper-mock
  * (base64url JSON {"text": "..."}), ALLOW_TEST_HOOKS only. */
-/** SSRF guard for webhook-supplied download URLs: HTTPS only, no
- * localhost, no private/link-local IP literals. The webhook is
- * secret-authenticated, but a URL that reaches fetch() is never
- * trusted on that alone. */
-function isSafeDownloadUrl(raw: string): boolean {
-  let u: URL;
-  try { u = new URL(raw); } catch { return false; }
-  if (u.protocol !== "https:") return false;
-  const host = u.hostname.toLowerCase();
-  if (host === "localhost" || host.endsWith(".localhost")) return false;
-  const ip = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ip) {
-    const [a, b] = [Number(ip[1]), Number(ip[2])];
-    if (a === 10 || a === 127 || a === 0 ||
-        (a === 172 && b >= 16 && b <= 31) ||
-        (a === 192 && b === 168) || (a === 169 && b === 254)) {
-      return false;
-    }
+const TRUSTED_MEDIA_DOMAINS = [
+  "green-api.com",
+  "greenapi.com",
+  "g-api.com",
+  "whatsapp.net",
+] as const;
+
+function isDisallowedHost(host: string): boolean {
+  if (!host) return true;
+  if (host === "localhost" || host.endsWith(".localhost") ||
+      host.endsWith(".local") || host.endsWith(".internal")) {
+    return true;
   }
-  if (host === "::1" || host.startsWith("fe80:")) return false;
-  return true;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return true;
+  if (host.includes(":")) return true;
+  return false;
+}
+
+/** Strict SSRF guard for webhook-supplied media download URLs:
+ * HTTPS only, no raw IPv4/IPv6 literals, no localhost/local/internal
+ * hosts, and restricted to trusted Green-API / WhatsApp media domains
+ * (plus the configured GREEN_API_URL host when valid). Loopback test
+ * mocks are allowed ONLY when allowTestHooks is true. */
+export function isAllowedMediaUrl(
+  rawUrl: string, allowTestHooks = false, greenApiUrl?: string,
+): boolean {
+  let u: URL;
+  try { u = new URL(rawUrl); } catch { return false; }
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (allowTestHooks &&
+      (u.protocol === "http:" || u.protocol === "https:") &&
+      (host === "127.0.0.1" || host === "localhost" || host === "::1")) {
+    return true;
+  }
+  if (u.protocol !== "https:") return false;
+  if (isDisallowedHost(host)) return false;
+  if (TRUSTED_MEDIA_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`))) {
+    return true;
+  }
+  if (greenApiUrl) {
+    try {
+      const apiUrl = new URL(greenApiUrl);
+      const apiHost = apiUrl.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+      if (apiUrl.protocol === "https:" && !isDisallowedHost(apiHost) &&
+          host === apiHost) {
+        return true;
+      }
+    } catch { /* ignore invalid GREEN_API_URL */ }
+  }
+  return false;
 }
 
 /** Whisper post-processing (V2.5): segment-level silence filtering,
@@ -2483,7 +2543,9 @@ async function transcribeAudio(
       } catch { /* fall through to the real call */ }
     }
   }
-  if (!isSafeDownloadUrl(downloadUrl)) {
+  if (!isAllowedMediaUrl(
+    downloadUrl, env.ALLOW_TEST_HOOKS === "true", env.GREEN_API_URL,
+  )) {
     console.log("whisper: rejected unsafe downloadUrl");
     return null;
   }
@@ -2557,6 +2619,9 @@ async function processMessage(
   const ident = staffIdentityFor(env, sender);
   const greet = greetingFor(env, sender);
   const currency = await tenantCurrency(env);
+  const vatRate = await getTenantVatRate(env, TENANT);
+  const vatFactor = 1 + vatRate;
+  const vatLabel = vatPctLabel(vatRate);
   const md = payload.messageData || {};
   let fromVoice = false;
   // Strict single-reply invariant: at most ONE user-facing outbound
@@ -2683,7 +2748,7 @@ async function processMessage(
                 p.retail_price > 0 ? p.retail_price : null;
               return rp !== null
                 ? `• *${p.sku_code}* — السعر الرسمي: ${fmt(rp)} ${currency} قبل الضريبة ` +
-                  `(شامل الضريبة 15%: ${fmt(Math.round(rp * 1.15))} ${currency})`
+                  `(شامل الضريبة ${vatLabel}: ${fmt(Math.round(rp * vatFactor))} ${currency})`
                 : `• *${p.sku_code}* — غير مسعّر حاليًا في النظام`;
             });
             priceLines = "\n\n" + pLines.join("\n");
@@ -2705,6 +2770,56 @@ async function processMessage(
           `أهلًا ${greet} — أنا مستشار التبريد المختص بمعدات التبريد والتجميد التجاري فقط. ` +
           "ابعتلي كود موديل أو نوع المعدة المطلوبة (ثلاجات عرض، فريزرات، مكيفات...) وأساعدك فورًا.");
         return;
+      }
+      // Owner-only confirmation / cancellation for pending OCR price-sheet drafts.
+      const normTrim = normalizeArabic(trimmed).trim();
+      const isDraftConfirm = normTrim === "تاكيد" || normTrim === "نعم تاكيد";
+      const isDraftCancel = normTrim === "الغاء";
+      if ((isDraftConfirm || isDraftCancel) && !fromVoice) {
+        const draftKey = `price_draft:${digits(sender || chatId)}`;
+        if (role !== "owner") {
+          const existing = await env.KV.get(draftKey).catch(() => null);
+          if (existing) {
+            await env.KV.delete(draftKey).catch(() => undefined);
+          }
+          await replyOnce(
+            `تأكيد أو إلغاء تحديث الأسعار من صلاحيات مالك المعرض فقط ${greet}.`);
+          return;
+        }
+        const draft = await env.KV.get(draftKey, "json").catch(() => null) as {
+          createdAt?: string;
+          items?: { sku: string; retail: number; oldPrice: number | null }[];
+          skipped?: string[];
+        } | null;
+        if (draft?.items?.length) {
+          await env.KV.delete(draftKey).catch(() => undefined);
+          if (isDraftCancel) {
+            await replyOnce("تم إلغاء تحديث الأسعار ولم يتم تعديل أي سعر.");
+            return;
+          }
+          const outcome = await applyPriceRows(
+            env, TENANT, "owner",
+            draft.items.map((i) => ({ sku: i.sku, retail: i.retail })),
+          );
+          const priceBySku = new Map(
+            draft.items.map((i) => [codeKey(i.sku), i.retail]));
+          const skippedAll = [...(draft.skipped || []), ...outcome.skipped];
+          if (outcome.updated.length === 0) {
+            await replyOnce(
+              "⚠️ لم يتم تحديث أي سعر — لم تطابق الأكواد المحفوظة أي موديل حالي.");
+            return;
+          }
+          let reply = "✅ *تم تأكيد وتحديث أسعار البيع:*\n" +
+            outcome.updated.map((u) =>
+              `• ${u.sku} — ${priceBySku.get(codeKey(u.sku))} ${currency}`)
+              .join("\n");
+          if (skippedAll.length) {
+            reply += `\nتخطيت ${skippedAll.length} كود غير معروف: ` +
+              skippedAll.slice(0, 10).join("، ");
+          }
+          await replyOnce(reply);
+          return;
+        }
       }
       const priceCmd = parsePriceCommand(trimmed);
       const priceLookup = !priceCmd ? parsePriceLookup(trimmed) : null;
@@ -2844,7 +2959,7 @@ async function processMessage(
           const lines: string[] = [
             `*${sku}*${safeRow.category_ar ? ` — ${safeRow.category_ar}` : ""}`,
             `• سعر البيع: ${fmt(safeRow.retail_price)} ${currency} (قبل الضريبة)`,
-            `• شامل الضريبة 15%: ${fmt(Math.round(safeRow.retail_price * 1.15))} ${currency}`,
+            `• شامل الضريبة ${vatLabel}: ${fmt(Math.round(safeRow.retail_price * vatFactor))} ${currency}`,
           ];
           if (role === "owner") {
             if (typeof safeRow.min_price === "number") {
@@ -2886,7 +3001,7 @@ async function processMessage(
           const altLines = alts.map((a) => {
             const rp = a.retail_price as number;
             return `• *${a.sku_code}* — البيع: ${fmt(rp)} ${currency} ` +
-              `(شامل الضريبة 15%: ${fmt(Math.round(rp * 1.15))} ${currency})`;
+              `(شامل الضريبة ${vatLabel}: ${fmt(Math.round(rp * vatFactor))} ${currency})`;
           });
           const altCodes = alts.map((a) => String(a.sku_code));
           msg += "\n\n*بدائل مسعّرة في نفس الفئة:*\n" + altLines.join("\n");
@@ -3005,7 +3120,7 @@ async function processMessage(
         const lines: string[] = [
           "*أرخص خيار في قاعدة البيانات:*",
           `• *${best.sku_code}*${best.category_ar ? ` (${best.category_ar})` : ""} — ${dimsText(best)}`,
-          `  ${priceText(best, role, currency)} · شامل الضريبة 15%: ${fmt(Math.round(bestPrice * 1.15))} ${currency}${stockText(best)}`,
+          `  ${priceText(best, role, currency)} · شامل الضريبة ${vatLabel}: ${fmt(Math.round(bestPrice * vatFactor))} ${currency}${stockText(best)}`,
         ];
         if (safeRows.length > 1) {
           lines.push("\n*الخيارات التالية بالأرخص:*");
@@ -3247,7 +3362,7 @@ async function processMessage(
         const rows = await productsByKeys(env, quotedKeys);
         if (rows[0]) {
           await reactionP;
-          if (await sendProductPhoto(env, chatId, rows[0], currency)) {
+          if (await sendProductPhoto(env, chatId, rows[0], currency, vatRate)) {
             markReplied();
             return;
           }
@@ -3293,7 +3408,7 @@ async function processMessage(
         return;
       }
       // Deterministic multi-item & singular-pronoun order/VAT math:
-      // computes exact D1 retail totals + 15% VAT without LLM price
+      // computes exact D1 retail totals + tenant VAT without LLM price
       // verifier failures, handles cash-discount / delivery / booking
       // policy notes cleanly, and pins single-SKU pronoun follow-ups.
       const orderMath = parseOrderMathQuery(trimmed, mem);
@@ -3349,7 +3464,7 @@ async function processMessage(
             msg += "\n\n*بدائل مسعّرة في نفس الفئة:*\n" + alts.map((a) => {
               const rp = a.retail_price as number;
               return `• *${a.sku_code}* — البيع: ${fmt(rp)} ${currency} ` +
-                `(شامل الضريبة 15%: ${fmt(Math.round(rp * 1.15))} ${currency})`;
+                `(شامل الضريبة ${vatLabel}: ${fmt(Math.round(rp * vatFactor))} ${currency})`;
             }).join("\n");
           }
           await reactionP;
@@ -3370,7 +3485,7 @@ async function processMessage(
           subtotal = r2(subtotal + lineTotal);
           return `• *${row.sku_code}* × ${qty} — ${fmtMoney(unit)} × ${qty} = ${fmtMoney(lineTotal)} ${currency}`;
         });
-        const vat = r2(subtotal * 0.15);
+        const vat = r2(subtotal * vatRate);
         const total = r2(subtotal + vat);
         const lines: string[] = [
           merged.length > 1
@@ -3379,8 +3494,8 @@ async function processMessage(
           ...itemLines,
           "",
           `• المجموع قبل الضريبة: ${fmtMoney(subtotal)} ${currency}`,
-          `• ضريبة القيمة المضافة 15%: ${fmtMoney(vat)} ${currency}`,
-          `• *الإجمالي شامل الضريبة 15%: ${fmtMoney(total)} ${currency}*`,
+          `• ضريبة القيمة المضافة ${vatLabel}: ${fmtMoney(vat)} ${currency}`,
+          `• *الإجمالي شامل الضريبة ${vatLabel}: ${fmtMoney(total)} ${currency}*`,
         ];
         const policyNotes: string[] = [];
         if (orderMath.asksBooking) {
@@ -3429,12 +3544,12 @@ async function processMessage(
             await reactionP;
             const rows = await productsByCodes(env, [sku]);
             const p = rows[0];
-            if (p && await sendProductPhoto(env, chatId, p, currency)) {
+            if (p && await sendProductPhoto(env, chatId, p, currency, vatRate)) {
               markReplied();
               return;
             }
             await replyOnce(p
-              ? customerCaption(p, currency) +
+              ? customerCaption(p, currency, vatRate) +
                 "\n(الصورة غير متاحة حاليًا — دي بيانات الموديل نصيًا)"
               : `الموديل ${sku} مش موجود.`);
             return;
@@ -3458,7 +3573,7 @@ async function processMessage(
       const { reply, context, choices, pinnedFollowUp } =
         await conversationalReply(env, req, role, ident, chatId, effectiveText,
           mem, currency, fromVoice ? "voice" : "text", quotedKeys,
-          startedAt);
+          startedAt, vatRate);
       // Single-source footer rendering: strip any trailing LLM-emitted
       // footer before appending the one authoritative footer.
       let finalReply = stripTrailingBotFooter(reply) || reply;
@@ -3537,6 +3652,13 @@ async function processMessage(
           "الكود وعمود سعر البيع.");
         return;
       }
+      if (!isAllowedMediaUrl(
+        fmd.downloadUrl, env.ALLOW_TEST_HOOKS === "true", env.GREEN_API_URL,
+      )) {
+        await reactionP;
+        await replyOnce("تم رفض رابط تحميل الملف لأنه غير موثوق.");
+        return;
+      }
       const fileRes = await fetch(fmd.downloadUrl, {
         signal: AbortSignal.timeout(20000) });
       if (!fileRes.ok) throw new Error(`file_download_${fileRes.status}`);
@@ -3603,6 +3725,13 @@ async function processMessage(
           "ابعتها تاني لوحدها.");
         return;
       }
+      if (!isAllowedMediaUrl(
+        url, env.ALLOW_TEST_HOOKS === "true", env.GREEN_API_URL,
+      )) {
+        await reactionP;
+        await replyOnce("تم رفض رابط تحميل الصورة لأنه غير موثوق.");
+        return;
+      }
       const imgRes = await fetch(url, {
         signal: AbortSignal.timeout(15000) });
       if (!imgRes.ok) throw new Error(`image_download_${imgRes.status}`);
@@ -3614,8 +3743,13 @@ async function processMessage(
       }
       const b64 = btoa(bin);
       if (isPricePhoto) {
-        // Photo of a printed price list: extract (SKU, retail)
-        // pairs and apply retail_price only — for both roles.
+        // OCR price-list updates are owner-only and require explicit
+        // confirmation (تأكيد / إلغاء) before writing to D1.
+        if (role !== "owner") {
+          await reactionP;
+          await replyOnce("تحديث الأسعار من صور القوائم متاح لمالك المعرض فقط.");
+          return;
+        }
         const pairs = await extractPricePairs(env, b64, req);
         if (!pairs.length) {
           await reactionP;
@@ -3624,29 +3758,62 @@ async function processMessage(
             "لقائمة الأسعار أو ابعت الملف نفسه (CSV/XLSX).");
           return;
         }
-        const outcome = await applyPriceRows(env, TENANT, role,
-          pairs.map((p) => ({ sku: p.sku, retail: p.retail_price })));
-        const priceBySku = new Map(
-          pairs.map((p) => [codeKey(p.sku), p.retail_price]));
+        const all = await env.DB.prepare(
+          "SELECT sku_key, sku_code, retail_price FROM products WHERE tenant_id=?")
+          .bind(TENANT)
+          .all<{ sku_key: string; sku_code: string; retail_price: number | null }>()
+          .catch(() => null);
+        const byKey = new Map(
+          (all?.results || []).map((r) => [r.sku_key, r]));
+        const matchedMap = new Map<string, {
+          sku: string; oldPrice: number | null; newPrice: number;
+        }>();
+        const skipped: string[] = [];
+        for (const p of pairs) {
+          const k = codeKey(p.sku);
+          const cur = k ? byKey.get(k) : undefined;
+          if (!cur) {
+            skipped.push(p.sku);
+            continue;
+          }
+          matchedMap.set(k, {
+            sku: cur.sku_code,
+            oldPrice: typeof cur.retail_price === "number" ? cur.retail_price : null,
+            newPrice: p.retail_price,
+          });
+        }
+        const matched = [...matchedMap.values()];
         await reactionP;
-        if (outcome.updated.length === 0) {
-          // Nothing matched the catalog — never dress that up as a
-          // successful ✅ update.
+        if (!matched.length) {
           await replyOnce(
             "⚠️ لم يتم تحديث أي سعر — الأكواد المستخرجة من الصورة " +
             "مش موجودة في الكتالوج: " +
-            outcome.skipped.slice(0, 10).join("، ") +
+            skipped.slice(0, 10).join("، ") +
             ". اتأكد إن الصورة لقائمة أسعار منتجات المعرض.");
           return;
         }
-        let reply = "✅ *تم تحديث أسعار البيع من الصورة:*\n" +
-          outcome.updated.map((u) =>
-            `• ${u.sku} — ${priceBySku.get(codeKey(u.sku))} ${currency}`)
-            .join("\n");
-        if (outcome.skipped.length) {
-          reply += `\nتخطيت ${outcome.skipped.length} كود غير معروف: ` +
-            outcome.skipped.slice(0, 10).join("، ");
+        const draftKey = `price_draft:${digits(sender || chatId)}`;
+        await env.KV.put(draftKey, JSON.stringify({
+          createdAt: new Date().toISOString(),
+          items: matched.map((m) => ({
+            sku: m.sku, retail: m.newPrice, oldPrice: m.oldPrice,
+          })),
+          skipped,
+        }), { expirationTtl: 600 });
+        const previewLines = matched.slice(0, 25).map((m) => {
+          const oldStr = m.oldPrice !== null ? `${fmt(m.oldPrice)}` : "غير مسعّر";
+          return `• ${m.sku}: ${oldStr} → ${fmt(m.newPrice)} ${currency}`;
+        });
+        if (matched.length > 25) {
+          previewLines.push(`… و${matched.length - 25} موديل إضافي`);
         }
+        let reply = "📝 *معاينة تحديث الأسعار (لم يتم الحفظ بعد):*\n" +
+          previewLines.join("\n");
+        if (skipped.length) {
+          reply += `\nتخطيت ${skipped.length} كود غير معروف: ` +
+            skipped.slice(0, 10).join("، ");
+        }
+        reply += "\n\nللاعتماد والتطبيق رد بـ *تأكيد*، أو *إلغاء* للتراجع (تنتهي المسودة خلال 10 دقائق).";
         await replyOnce(reply);
         return;
       }
@@ -3852,7 +4019,7 @@ async function processMessage(
       const freshMem: WaMemory = { turns: [], lastOptions: [] };
       const { reply, choices } = await photoSalesReply(
         env, req, role, ident, freshMem, currency, vision, effMatchType,
-        variants.slice(0, 6), startedAt);
+        variants.slice(0, 6), startedAt, vatRate);
       let finalReply = stripTrailingBotFooter(reply) || reply;
       if (choices.length >= 2) {
         await env.KV.put(`wa_choices:${chatId}`,

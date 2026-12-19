@@ -8,7 +8,9 @@ import { DatabaseSync } from "node:sqlite";
 import { normalizeArabic, normalizeDigits, buildFtsQuery, fuzzyBestKey } from "../src/arabic.ts";
 import { parsePrice } from "../src/pricesheet.ts";
 import { esc, sanitizeNotesForSales, stripVariantsForSales, createQuote, renderQuoteHtml } from "../src/quotes.ts";
-import { verifyPin, b64 } from "../src/auth.ts";
+import { verifyPin, b64, issueToken, verifyToken, revokeToken } from "../src/auth.ts";
+import { validatePairs } from "../src/vision.ts";
+import { isAllowedMediaUrl, handleWhatsAppWebhook } from "../src/whatsapp.ts";
 import worker, {
   isSameOriginMutation,
   clampPagination,
@@ -250,4 +252,431 @@ test("schema.sql + seed.example.sql load cleanly into SQLite and match FTS5 sear
   ).all(q2) as { sku_code: string }[];
   assert.ok(hits2.some((h) => h.sku_code === "FR-400"), `Expected FR-400 in ${JSON.stringify(hits2)}`);
   db.close();
+});
+
+// ---------- 7. V4 hardening regression tests ----------
+function makeMockKV() {
+  const store = new Map<string, { value: string; ttl?: number }>();
+  return {
+    store,
+    async get(key: string, type?: string) {
+      const entry = store.get(key);
+      if (!entry) return null;
+      return type === "json" ? JSON.parse(entry.value) : entry.value;
+    },
+    async put(key: string, value: string, opts?: { expirationTtl?: number }) {
+      store.set(key, { value, ttl: opts?.expirationTtl });
+    },
+    async delete(key: string) {
+      store.delete(key);
+    },
+  };
+}
+
+function makeCtx() {
+  const pending: Promise<unknown>[] = [];
+  return {
+    ctx: {
+      waitUntil(p: Promise<unknown>) { pending.push(p); },
+      passThroughOnException() {},
+    } as never,
+    async flush() {
+      await Promise.all(pending.splice(0));
+    },
+  };
+}
+
+function b64urlJson(obj: unknown): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(obj));
+  let s = "";
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+test("vision validatePairs rejects negative strings/numbers, Arabic negatives, zero, and overflow", () => {
+  const pairs = validatePairs([
+    { sku: "DR-120", retail_price: 4600 },
+    { sku: "DR-150", retail_price: "5,200.50" },
+    { sku: "BAD-1", retail_price: "-500" },
+    { sku: "BAD-2", retail_price: "-٥٠٠" },
+    { sku: "BAD-3", retail_price: "−250" },
+    { sku: "BAD-4", retail_price: -1 },
+    { sku: "BAD-5", retail_price: 0 },
+    { sku: "BAD-6", retail_price: 10_000_001 },
+    { sku: "", retail_price: 1000 },
+  ]);
+  assert.deepEqual(pairs, [
+    { sku: "DR-120", retail_price: 4600 },
+    { sku: "DR-150", retail_price: 5200.5 },
+  ]);
+});
+
+test("whatsapp isAllowedMediaUrl enforces HTTPS allowlist and blocks SSRF targets", () => {
+  assert.equal(isAllowedMediaUrl("https://sw-media-1234.7103.api.green-api.com/file.jpg"), true);
+  assert.equal(isAllowedMediaUrl("https://media.greenapi.com/a/b.ogg"), true);
+  assert.equal(isAllowedMediaUrl("https://mmg.whatsapp.net/v/t62.123"), true);
+  assert.equal(
+    isAllowedMediaUrl("https://custom-green.example.com/file.csv", false, "https://custom-green.example.com"),
+    true,
+  );
+
+  for (const bad of [
+    "http://sw-media-1234.7103.api.green-api.com/file.jpg",
+    "https://127.0.0.1/file.jpg",
+    "https://169.254.169.254/latest/meta-data/",
+    "https://10.0.0.1/secret",
+    "https://192.168.1.1/admin",
+    "https://[::1]/file.jpg",
+    "https://localhost/file.jpg",
+    "https://evil.example.com/file.jpg",
+    "not-a-url",
+  ]) {
+    assert.equal(isAllowedMediaUrl(bad, false, "https://api.green-api.com"), false, `Expected blocked: ${bad}`);
+  }
+
+  assert.equal(isAllowedMediaUrl("http://127.0.0.1:8787/mock.jpg", true), true);
+  assert.equal(isAllowedMediaUrl("http://127.0.0.1:8787/mock.jpg", false), false);
+});
+
+test("whatsapp webhook rejects missing/wrong secret, holds OCR price updates in KV draft until owner confirms, and blocks sales", async () => {
+  const db = loadDemoDb();
+  const kv = makeMockKV();
+  const sent: string[] = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/sendMessage/")) {
+      const body = JSON.parse(String(init?.body || "{}")) as { message?: string };
+      if (body.message) sent.push(body.message);
+      return new Response(JSON.stringify({ idMessage: "out-1" }), { status: 200 });
+    }
+    if (url.includes("/sendReaction/")) {
+      return new Response("{}", { status: 200 });
+    }
+    if (url.includes("api.green-api.com/media/price-sheet.jpg")) {
+      return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), { status: 200 });
+    }
+    throw new Error(`Unexpected fetch in test: ${url}`);
+  };
+
+  try {
+    const env = {
+      DB: makeSqliteD1(db),
+      KV: kv,
+      WHATSAPP_WEBHOOK_SECRET: "test-webhook-secret",
+      WHATSAPP_OWNER_PHONES: "15550000001",
+      WHATSAPP_SALES_PHONES: "15550000002",
+      GREEN_API_URL: "https://api.green-api.com",
+      GREEN_API_INSTANCE_ID: "123456",
+      GREEN_API_TOKEN: "mock-token",
+      ALLOW_TEST_HOOKS: "true",
+    } as never;
+
+    const makeHookReq = (body: unknown, secret?: string, mockHeader?: string) => {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (secret !== undefined) headers["x-webhook-secret"] = secret;
+      if (mockHeader) headers["x-test-vision-mock"] = mockHeader;
+      return new Request("https://app.example/api/whatsapp/webhook", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      });
+    };
+
+    // 1. Missing and wrong secrets -> 401
+    const rNoSecret = await handleWhatsAppWebhook(env, makeHookReq({}), undefined);
+    assert.equal(rNoSecret.status, 401);
+    const rBadSecret = await handleWhatsAppWebhook(env, makeHookReq({}), "wrong");
+    assert.equal(rBadSecret.status, 401);
+
+    // 2. Sales cannot initiate OCR price photo update
+    const cSales = makeCtx();
+    const visionMock = b64urlJson({ price_pairs: [{ sku: "DR-120", retail_price: 5100 }] });
+    await handleWhatsAppWebhook(
+      env,
+      makeHookReq({
+        typeWebhook: "incomingMessageReceived",
+        idMessage: "m-sales-photo",
+        senderData: { chatId: "15550000002@c.us", sender: "15550000002@c.us" },
+        messageData: {
+          typeMessage: "imageMessage",
+          fileMessageData: {
+            downloadUrl: "https://api.green-api.com/media/price-sheet.jpg",
+            caption: "تحديث اسعار",
+          },
+        },
+      }, "test-webhook-secret", visionMock),
+      cSales.ctx,
+    );
+    await cSales.flush();
+    assert.equal(kv.store.has("price_draft:15550000002"), false);
+    assert.equal(
+      (db.prepare("SELECT retail_price FROM products WHERE sku_code='DR-120'").get() as { retail_price: number }).retail_price,
+      4600,
+    );
+
+    // 3. Owner OCR price photo stores KV draft (TTL 600) without writing D1
+    sent.length = 0;
+    const cOwnerPhoto = makeCtx();
+    await handleWhatsAppWebhook(
+      env,
+      makeHookReq({
+        typeWebhook: "incomingMessageReceived",
+        idMessage: "m-owner-photo",
+        senderData: { chatId: "15550000001@c.us", sender: "15550000001@c.us" },
+        messageData: {
+          typeMessage: "imageMessage",
+          fileMessageData: {
+            downloadUrl: "https://api.green-api.com/media/price-sheet.jpg",
+            caption: "تحديث اسعار",
+          },
+        },
+      }, "test-webhook-secret", visionMock),
+      cOwnerPhoto.ctx,
+    );
+    await cOwnerPhoto.flush();
+    const draftEntry = kv.store.get("price_draft:15550000001");
+    assert.ok(draftEntry, "Expected pending OCR price draft in KV");
+    assert.equal(draftEntry.ttl, 600);
+    assert.match(sent[0] || "", /DR-120.*4,?600.*5,?100|DR-120.*4600.*5100/);
+    assert.match(sent[0] || "", /تأكيد/);
+    assert.equal(
+      (db.prepare("SELECT retail_price FROM products WHERE sku_code='DR-120'").get() as { retail_price: number }).retail_price,
+      4600,
+      "D1 must NOT change before explicit owner confirmation",
+    );
+
+    // 4. Owner sends "إلغاء" -> deletes draft, D1 remains unchanged
+    const cCancel = makeCtx();
+    await handleWhatsAppWebhook(
+      env,
+      makeHookReq({
+        typeWebhook: "incomingMessageReceived",
+        idMessage: "m-owner-cancel",
+        senderData: { chatId: "15550000001@c.us", sender: "15550000001@c.us" },
+        messageData: { typeMessage: "textMessage", textMessageData: { textMessage: "إلغاء" } },
+      }, "test-webhook-secret"),
+      cCancel.ctx,
+    );
+    await cCancel.flush();
+    assert.equal(kv.store.has("price_draft:15550000001"), false);
+    assert.equal(
+      (db.prepare("SELECT retail_price FROM products WHERE sku_code='DR-120'").get() as { retail_price: number }).retail_price,
+      4600,
+    );
+
+    // 5. Re-stage draft, then Owner sends "تأكيد" -> writes D1 and deletes draft
+    const cOwnerPhoto2 = makeCtx();
+    await handleWhatsAppWebhook(
+      env,
+      makeHookReq({
+        typeWebhook: "incomingMessageReceived",
+        idMessage: "m-owner-photo-2",
+        senderData: { chatId: "15550000001@c.us", sender: "15550000001@c.us" },
+        messageData: {
+          typeMessage: "imageMessage",
+          fileMessageData: {
+            downloadUrl: "https://api.green-api.com/media/price-sheet.jpg",
+            caption: "تحديث اسعار",
+          },
+        },
+      }, "test-webhook-secret", visionMock),
+      cOwnerPhoto2.ctx,
+    );
+    await cOwnerPhoto2.flush();
+    assert.equal(kv.store.has("price_draft:15550000001"), true);
+
+    const cConfirm = makeCtx();
+    await handleWhatsAppWebhook(
+      env,
+      makeHookReq({
+        typeWebhook: "incomingMessageReceived",
+        idMessage: "m-owner-confirm",
+        senderData: { chatId: "15550000001@c.us", sender: "15550000001@c.us" },
+        messageData: { typeMessage: "textMessage", textMessageData: { textMessage: "تأكيد" } },
+      }, "test-webhook-secret"),
+      cConfirm.ctx,
+    );
+    await cConfirm.flush();
+    assert.equal(kv.store.has("price_draft:15550000001"), false);
+    assert.equal(
+      (db.prepare("SELECT retail_price FROM products WHERE sku_code='DR-120'").get() as { retail_price: number }).retail_price,
+      5100,
+    );
+
+    // 6. Sales confirming cannot overwrite or succeed
+    await kv.put("price_draft:15550000002", JSON.stringify({
+      items: [{ sku: "DR-120", retail: 9999, oldPrice: 5100 }],
+      skipped: [],
+    }), { expirationTtl: 600 });
+    const cSalesConfirm = makeCtx();
+    await handleWhatsAppWebhook(
+      env,
+      makeHookReq({
+        typeWebhook: "incomingMessageReceived",
+        idMessage: "m-sales-confirm",
+        senderData: { chatId: "15550000002@c.us", sender: "15550000002@c.us" },
+        messageData: { typeMessage: "textMessage", textMessageData: { textMessage: "تأكيد" } },
+      }, "test-webhook-secret"),
+      cSalesConfirm.ctx,
+    );
+    await cSalesConfirm.flush();
+    assert.equal(kv.store.has("price_draft:15550000002"), false);
+    assert.equal(
+      (db.prepare("SELECT retail_price FROM products WHERE sku_code='DR-120'").get() as { retail_price: number }).retail_price,
+      5100,
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+    db.close();
+  }
+});
+
+test("whatsapp order math uses dynamic tenants.vat_rate (e.g. 0.14) instead of hardcoded 0.15", async () => {
+  const db = loadDemoDb();
+  db.prepare("UPDATE tenants SET vat_rate = 0.14 WHERE id = 'default'").run();
+  const kv = makeMockKV();
+  const sent: string[] = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/sendMessage/")) {
+      const body = JSON.parse(String(init?.body || "{}")) as { message?: string };
+      if (body.message) sent.push(body.message);
+      return new Response(JSON.stringify({ idMessage: "out-vat" }), { status: 200 });
+    }
+    if (url.includes("/sendReaction/")) return new Response("{}", { status: 200 });
+    throw new Error(`Unexpected fetch in test: ${url}`);
+  };
+  try {
+    const env = {
+      DB: makeSqliteD1(db),
+      KV: kv,
+      WHATSAPP_WEBHOOK_SECRET: "test-webhook-secret",
+      WHATSAPP_OWNER_PHONES: "15550000001",
+      GREEN_API_URL: "https://api.green-api.com",
+      GREEN_API_INSTANCE_ID: "123456",
+      GREEN_API_TOKEN: "mock-token",
+    } as never;
+    const c = makeCtx();
+    await handleWhatsAppWebhook(
+      env,
+      new Request("https://app.example/api/whatsapp/webhook", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-webhook-secret": "test-webhook-secret" },
+        body: JSON.stringify({
+          typeWebhook: "incomingMessageReceived",
+          idMessage: "m-vat-14",
+          senderData: { chatId: "15550000001@c.us", sender: "15550000001@c.us" },
+          messageData: {
+            typeMessage: "textMessage",
+            textMessageData: { textMessage: "احسبلي 2 حبة DR-120 شامل الضريبة" },
+          },
+        }),
+      }),
+      c.ctx,
+    );
+    await c.flush();
+    assert.equal(sent.length, 1);
+    assert.match(sent[0], /14%/);
+    assert.match(sent[0], /1,?288/);
+    assert.match(sent[0], /10,?488/);
+    assert.doesNotMatch(sent[0], /15%/);
+    assert.doesNotMatch(sent[0], /1,?380/);
+  } finally {
+    globalThis.fetch = origFetch;
+    db.close();
+  }
+});
+
+test("POST /api/prices/import rejects out-of-bounds stock_qty, warranty_months, and negative prices", async () => {
+  const db = loadDemoDb();
+  const kv = makeMockKV();
+  const env = {
+    DB: makeSqliteD1(db),
+    KV: kv,
+    SESSION_SECRET: "unit-test-secret-key-0123456789abcdef",
+  } as never;
+  const token = await issueToken(env, "owner");
+
+  const res = await worker.fetch(
+    new Request("https://app.example/api/prices/import", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://app.example",
+        Cookie: `bardlens_session=${encodeURIComponent(token)}`,
+      },
+      body: JSON.stringify({
+        rows: [
+          { sku_code: "DR-120", stock_qty: 1_000_001, warranty_months: 241, retail_price: "-500" },
+          { sku_code: "DR-150", stock_qty: 12, warranty_months: 24, retail_price: 5300 },
+        ],
+      }),
+    }),
+    env,
+    { waitUntil() {}, passThroughOnException() {} } as never,
+  );
+  assert.equal(res.status, 200);
+  const data = await res.json() as {
+    updated: number;
+    unchanged: number;
+    rejected?: { sku: string; field: string }[];
+  };
+  assert.equal(data.updated, 1);
+  assert.equal(data.unchanged, 1);
+  assert.ok(Array.isArray(data.rejected) && data.rejected.length === 3);
+
+  const dr120 = db.prepare("SELECT retail_price, stock_qty, warranty_months FROM products WHERE sku_code='DR-120'").get() as Record<string, unknown>;
+  assert.equal(dr120.retail_price, 4600);
+  assert.notEqual(dr120.stock_qty, 1_000_001);
+  assert.notEqual(dr120.warranty_months, 241);
+
+  const dr150 = db.prepare("SELECT retail_price, stock_qty, warranty_months FROM products WHERE sku_code='DR-150'").get() as Record<string, unknown>;
+  assert.equal(dr150.retail_price, 5300);
+  assert.equal(dr150.stock_qty, 12);
+  assert.equal(dr150.warranty_months, 24);
+  db.close();
+});
+
+test("issueToken + revokeToken + verifyToken immediately invalidate logged-out session tokens via KV jti", async () => {
+  const kv = makeMockKV();
+  const env = {
+    KV: kv,
+    SESSION_SECRET: "unit-test-secret-key-0123456789abcdef",
+  } as never;
+
+  const token = await issueToken(env, "owner");
+  assert.equal(await verifyToken(env, token), "owner");
+
+  // Direct revokeToken
+  assert.equal(await revokeToken(env, token), true);
+  assert.equal(await verifyToken(env, token), null);
+
+  // Full POST /api/auth/logout -> GET /api/auth/me returns 401
+  const token2 = await issueToken(env, "sales");
+  assert.equal(await verifyToken(env, token2), "sales");
+
+  const logoutRes = await worker.fetch(
+    new Request("https://app.example/api/auth/logout", {
+      method: "POST",
+      headers: {
+        Origin: "https://app.example",
+        Cookie: `bardlens_session=${encodeURIComponent(token2)}`,
+      },
+    }),
+    env,
+    { waitUntil() {}, passThroughOnException() {} } as never,
+  );
+  assert.equal(logoutRes.status, 200);
+
+  const meRes = await worker.fetch(
+    new Request("https://app.example/api/auth/me", {
+      method: "GET",
+      headers: { Cookie: `bardlens_session=${encodeURIComponent(token2)}` },
+    }),
+    env,
+    { waitUntil() {}, passThroughOnException() {} } as never,
+  );
+  assert.equal(meRes.status, 401);
 });
