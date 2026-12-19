@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14242E">
+<title>BARD-LENS — لوحة إدارة الأسعار والكتالوج</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Cairo:wght@600;800&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ice:#F4F8FA; --card:#fff; --ink:#14242E; --steel:#2C4A5A; --steel-soft:#52707F;
+    --line:#D7E1E7; --glacier:#087EA4; --amber:#B45309; --danger:#B3261E; --ok:#157347;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+  body{font-family:"IBM Plex Sans Arabic","Cairo",system-ui,sans-serif; background:var(--ice);
+    color:var(--ink); margin:0; font-size:15.5px; font-variant-numeric:tabular-nums}
+  .hidden{display:none !important}
+  .topbar{position:sticky; top:0; z-index:40; background:var(--ink); color:#fff;
+    display:flex; align-items:center; gap:10px; padding:10px 14px; flex-wrap:wrap}
+  .topbar .brand{font-family:"Cairo",sans-serif; font-weight:800; font-size:18px}
+  .topbar .spacer{flex:1}
+  .topbar a,.topbar button{background:transparent; color:#fff; border:1px solid var(--steel);
+    border-radius:8px; padding:8px 13px; font-size:14px; text-decoration:none; min-height:42px; font-weight:600}
+  .topbar button.on{background:var(--glacier); border-color:var(--glacier)}
+  main{max-width:1060px; margin:0 auto; padding:16px 14px 80px}
+  section{background:var(--card); border:1.5px solid var(--line); border-radius:14px; padding:16px; margin-bottom:16px}
+  h2{margin:0 0 6px; font-size:19px}
+  .sub{color:var(--steel-soft); font-size:14px; margin:0 0 12px}
+  .row{display:flex; gap:10px; flex-wrap:wrap; align-items:center}
+  .btn{background:var(--glacier); color:#fff; border:0; border-radius:10px; padding:12px 20px;
+    font-size:16px; font-weight:700; min-height:50px; font-family:inherit; cursor:pointer}
+  .btn.ghost{background:#fff; color:var(--steel); border:2px solid var(--line)}
+  .btn:disabled{opacity:.5}
+  input[type=text],input[type=number],input[type=search],select{
+    padding:11px; font-size:16px; border:2px solid var(--line); border-radius:10px; font-family:inherit; min-height:48px}
+  input[type=file]{font-size:15px}
+  .tblwrap{overflow-x:auto; margin-top:12px}
+  table{border-collapse:collapse; width:100%; font-size:14.5px}
+  th,td{border-bottom:1px solid var(--line); padding:8px 7px; text-align:right; vertical-align:middle}
+  th{color:var(--steel-soft); font-size:13px; white-space:nowrap}
+  td.sku{font-weight:800; direction:ltr; text-align:right; white-space:nowrap}
+  td input{width:104px; padding:8px; font-size:15px; min-height:42px}
+  td select{padding:8px; min-height:42px}
+  .save-cell button{background:var(--steel); color:#fff; border:0; border-radius:8px; padding:9px 14px; font-weight:700; min-height:42px; cursor:pointer}
+  .diff-new{color:var(--ok); font-weight:700}
+  .diff-old{color:var(--danger); text-decoration:line-through}
+  .tag{display:inline-block; font-size:12.5px; font-weight:700; border-radius:6px; padding:2px 8px; background:var(--ice); border:1px solid var(--line); color:var(--steel)}
+  .tag.warn{background:#FDF0E2; color:var(--amber); border-color:#F3D9B8}
+  .review-item{display:grid; grid-template-columns:110px 1fr; gap:14px; padding:12px 0; border-bottom:1px solid var(--line)}
+  .review-item img{width:110px; height:110px; object-fit:cover; border-radius:10px; border:1px solid var(--line)}
+  body.hide-cost .cost-col{display:none}
+  #toast{position:fixed; bottom:22px; right:50%; transform:translateX(50%); z-index:80;
+    background:var(--ink); color:#fff; padding:12px 22px; border-radius:999px; font-weight:700;
+    opacity:0; pointer-events:none; max-width:92vw; text-align:center}
+  .denied{text-align:center; padding:60px 20px; font-size:18px; color:var(--steel)}
+  label.f{display:flex; flex-direction:column; gap:5px; font-weight:600; color:var(--steel); font-size:14.5px}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">BARD-LENS — الإدارة</div>
+  <div class="spacer"></div>
+  <button id="privacyBtn" type="button">إخفاء أسعار التكلفة</button>
+  <a href="/">شاشة المعرض</a>
+</header>
+
+<div class="denied hidden" id="denied">
+  هذه اللوحة للمالك فقط.<br><br>
+  <a href="/" style="color:var(--glacier); font-weight:700">العودة لشاشة المعرض</a>
+</div>
+
+<main id="adminMain" class="hidden">
+
+  <!-- ===== bulk import ===== -->
+  <section>
+    <h2>استيراد الأسعار بالجملة</h2>
+    <p class="sub">ارفع ملف CSV أو Excel (نفس أعمدة ورقة الأسعار الرئيسية: sku_code، cost_price، wholesale_price، retail_price، stock_status، warranty_months، notes_ar) — ستظهر معاينة بالفروقات قبل الحفظ.</p>
+    <div class="row">
+      <input type="file" id="importFile" accept=".csv,.json,.xlsx,.xls">
+      <button class="btn ghost" id="parseBtn" type="button">معاينة الفروقات</button>
+      <button class="btn" id="commitBtn" type="button" disabled>تأكيد الاستيراد</button>
+    </div>
+    <div id="importSummary" style="margin-top:10px"></div>
+    <div class="tblwrap"><table id="diffTable" class="hidden">
+      <thead><tr><th>الكود</th><th>الحقل</th><th>الحالي</th><th>الجديد</th><th>الحالة</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+  </section>
+
+  <!-- ===== inline editor ===== -->
+  <section>
+    <h2>محرر الأسعار السريع</h2>
+    <p class="sub">عدّل أي سعر مباشرة ثم اضغط حفظ في نفس الصف.</p>
+    <div class="row">
+      <input type="search" id="edQ" placeholder="ابحث بكود أو اسم…" style="flex:1; min-width:200px">
+      <label style="display:flex; gap:7px; align-items:center; font-weight:600; color:var(--steel)">
+        <input type="checkbox" id="edUnpriced" style="width:21px; height:21px; accent-color:var(--glacier)"> عرض غير المسعّر فقط
+      </label>
+    </div>
+    <div class="tblwrap"><table id="edTable">
+      <thead><tr>
+        <th>الكود</th><th>الفئة</th>
+        <th class="cost-col">التكلفة</th><th class="cost-col">الجملة</th>
+        <th>التجزئة</th><th>الحالة</th><th>ضمان (شهر)</th><th></th>
+      </tr></thead>
+      <tbody></tbody>
+    </table></div>
+  </section>
+
+  <!-- ===== review queue ===== -->
+  <section>
+    <h2>قائمة المراجعة (<span id="revCount">0</span>)</h2>
+    <p class="sub">أصناف تحتاج تحققاً من الأبعاد الفعلية في المعرض، بجانب صورة صفحة الكتالوج الأصلية.</p>
+    <div id="reviewList"></div>
+  </section>
+
+  <!-- ===== settings ===== -->
+  <section>
+    <h2>إعدادات المعرض</h2>
+    <div class="row" style="align-items:flex-end">
+      <label class="f">اسم المعرض <input type="text" id="setName" style="min-width:210px"></label>
+      <label class="f">رقم واتساب المعرض <input type="text" id="setPhone" inputmode="tel" placeholder="1555xxxxxxxx" style="min-width:180px"></label>
+      <label class="f">العملة
+        <select id="setCurrency"><option value="SAR">ريال سعودي (SAR)</option><option value="EGP">جنيه مصري (EGP)</option></select>
+      </label>
+      <label class="f">ضريبة القيمة المضافة % <input type="number" id="setVat" step="0.1" min="0" max="40" style="width:110px"></label>
+      <button class="btn" id="setSave" type="button">حفظ الإعدادات</button>
+    </div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<script src="/js/gsap.min.js"></script>
+<script>
+"use strict";
+const REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const $ = (s)=>document.querySelector(s);
+const state = { token: localStorage.getItem("bl_token") || null, role: null,
+  products: [], importRows: null };
+const fmt = (n)=> n==null ? "—" : Number(n).toLocaleString("en-US",{maximumFractionDigits:2});
+function toast(msg){
+  const t = $("#toast"); t.textContent = msg;
+  gsap.to(t, {autoAlpha:1, duration:REDUCED?0:0.3});
+  gsap.to(t, {autoAlpha:0, duration:REDUCED?0:0.3, delay:2.4});
+}
+async function api(path, opts={}){
+  const res = await fetch(path, { ...opts,
+    headers: { "Content-Type":"application/json",
+      ...(state.token ? {Authorization:`Bearer ${state.token}`} : {}), ...(opts.headers||{}) } });
+  const data = await res.json().catch(()=>({}));
+  if(!res.ok) throw Object.assign(new Error(data.error||("HTTP "+res.status)), {status:res.status, data});
+  return data;
+}
+
+/* ---------- privacy toggle ---------- */
+$("#privacyBtn").addEventListener("click", ()=>{
+  const on = document.body.classList.toggle("hide-cost");
+  $("#privacyBtn").textContent = on ? "إظهار أسعار التكلفة" : "إخفاء أسعار التكلفة";
+  $("#privacyBtn").classList.toggle("on", on);
+});
+
+/* ---------- import ---------- */
+function parseCSV(text){
+  const lines = text.replace(/\r\n?/g, "\n").split("\n").filter((l)=>l.trim());
+  if(!lines.length) return [];
+  const split = (line)=>{
+    const out = []; let cur = "", inQ = false;
+    for(let i=0;i<line.length;i++){
+      const ch = line[i];
+      if(inQ){ if(ch === '"'){ if(line[i+1] === '"'){ cur += '"'; i++; } else inQ = false; } else cur += ch; }
+      else if(ch === '"') inQ = true;
+      else if(ch === ","){ out.push(cur); cur = ""; }
+      else cur += ch;
+    }
+    out.push(cur); return out.map((v)=>v.trim());
+  };
+  const head = split(lines[0]).map((h)=>h.toLowerCase());
+  return lines.slice(1).map((l)=>{
+    const cells = split(l); const row = {};
+    head.forEach((h, i)=>{ row[h] = cells[i] ?? ""; });
+    return row;
+  });
+}
+function normalizeImportRows(raw){
+  const num = (v)=> (v === "" || v == null ? undefined : Number(v));
+  return raw.map((r)=>({
+    sku_code: String(r.sku_code || r.sku || "").trim(),
+    cost_price: num(r.cost_price), wholesale_price: num(r.wholesale_price),
+    retail_price: num(r.retail_price),
+    stock_status: r.stock_status ? String(r.stock_status) : undefined,
+    warranty_months: r.warranty_months === "" || r.warranty_months == null ? undefined : Number(r.warranty_months),
+    notes_ar: r.notes_ar ? String(r.notes_ar) : undefined,
+  })).filter((r)=> r.sku_code);
+}
+async function readImportFile(file){
+  if(/\.json$/i.test(file.name)) return normalizeImportRows(JSON.parse(await file.text()));
+  if(/\.csv$/i.test(file.name)) return normalizeImportRows(parseCSV(await file.text()));
+  // xlsx: SheetJS loaded lazily from CDN (admin-only convenience; CSV works offline)
+  await new Promise((res, rej)=>{
+    const s = document.createElement("script");
+    s.src = "https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js";
+    s.onload = res; s.onerror = rej; document.head.appendChild(s);
+  });
+  const wb = XLSX.read(await file.arrayBuffer());
+  const sheetName = wb.SheetNames.includes("Master_Price_List") ? "Master_Price_List" : wb.SheetNames[0];
+  return normalizeImportRows(XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { defval: "" }));
+}
+$("#parseBtn").addEventListener("click", async ()=>{
+  const file = $("#importFile").files[0];
+  if(!file){ toast("اختر ملفاً أولاً"); return; }
+  try{
+    state.importRows = await readImportFile(file);
+    const byCode = new Map(state.products.map((p)=>[p.sku_code, p]));
+    const fields = ["cost_price","wholesale_price","retail_price","stock_status","warranty_months","notes_ar"];
+    const rowsHtml = []; let changed = 0, unchanged = 0, unknown = 0;
+    for(const r of state.importRows){
+      const cur = byCode.get(r.sku_code);
+      if(!cur){ unknown++; rowsHtml.push(`<tr><td class="sku">${r.sku_code}</td><td colspan="3"></td><td><span class="tag warn">كود غير معروف</span></td></tr>`); continue; }
+      let rowChanged = false;
+      for(const f of fields){
+        if(r[f] === undefined || r[f] === cur[f]) continue;
+        rowChanged = true;
+        rowsHtml.push(`<tr><td class="sku">${r.sku_code}</td><td>${f}</td><td class="diff-old">${fmt(cur[f])}</td><td class="diff-new">${fmt(r[f])}</td><td><span class="tag">سيتغير</span></td></tr>`);
+      }
+      if(rowChanged) changed++; else unchanged++;
+    }
+    $("#importSummary").innerHTML =
+      `<b>${state.importRows.length}</b> صف — <b>${changed}</b> سيتغير، <b>${unchanged}</b> بدون تغيير، <b>${unknown}</b> كود غير معروف`;
+    const tbl = $("#diffTable");
+    tbl.classList.toggle("hidden", !rowsHtml.length);
+    tbl.querySelector("tbody").innerHTML = rowsHtml.join("");
+    $("#commitBtn").disabled = changed === 0;
+  }catch(e){ toast("تعذر قراءة الملف"); }
+});
+$("#commitBtn").addEventListener("click", async ()=>{
+  if(!state.importRows) return;
+  try{
+    const rep = await api("/api/prices/import", { method:"POST",
+      body: JSON.stringify({ rows: state.importRows }) });
+    toast(`تم: ${rep.updated} محدّث، ${rep.unchanged} بدون تغيير، ${rep.unknown.length} غير معروف`);
+    $("#commitBtn").disabled = true;
+    await refresh();
+  }catch(e){ toast("فشل الاستيراد — تحقق من الاتصال"); }
+});
+
+/* ---------- inline editor ---------- */
+function editorRows(){
+  const q = ($("#edQ").value || "").toLowerCase();
+  return state.products.filter((p)=>{
+    if($("#edUnpriced").checked && p.retail_price != null) return false;
+    if(q && !p.sku_code.toLowerCase().includes(q) &&
+        !(p.category_ar || "").includes($("#edQ").value)) return false;
+    return true;
+  });
+}
+function renderEditor(){
+  const rows = editorRows();
+  $("#edTable tbody").innerHTML = rows.map((p)=>`
+    <tr data-sku="${p.sku_code}">
+      <td class="sku">${p.sku_code}</td>
+      <td>${p.category_ar || p.category_en || ""}</td>
+      <td class="cost-col"><input type="number" step="0.01" data-f="cost_price" value="${p.cost_price ?? ""}"></td>
+      <td class="cost-col"><input type="number" step="0.01" data-f="wholesale_price" value="${p.wholesale_price ?? ""}"></td>
+      <td><input type="number" step="0.01" data-f="retail_price" value="${p.retail_price ?? ""}"></td>
+      <td><select data-f="stock_status">
+        <option value="" ${!p.stock_status?"selected":""}>—</option>
+        <option ${p.stock_status==="متوفر"?"selected":""}>متوفر</option>
+        <option ${p.stock_status==="غير متوفر"?"selected":""}>غير متوفر</option>
+        <option ${p.stock_status==="قريبا"?"selected":""}>قريبا</option>
+      </select></td>
+      <td><input type="number" data-f="warranty_months" value="${p.warranty_months ?? ""}" style="width:76px"></td>
+      <td class="save-cell"><button type="button">حفظ</button></td>
+    </tr>`).join("");
+  document.querySelectorAll("#edTable tbody tr").forEach((tr)=>{
+    tr.querySelector(".save-cell button").addEventListener("click", async ()=>{
+      const body = {};
+      tr.querySelectorAll("[data-f]").forEach((inp)=>{
+        const v = inp.value;
+        body[inp.dataset.f] = v === "" ? null : (inp.type === "number" ? Number(v) : v);
+      });
+      try{
+        await api("/api/products/" + encodeURIComponent(tr.dataset.sku),
+          { method:"PATCH", body: JSON.stringify(body) });
+        toast("تم حفظ " + tr.dataset.sku);
+        await refresh(false);
+      }catch(e){ toast("تعذر الحفظ"); }
+    });
+  });
+}
+$("#edQ").addEventListener("input", renderEditor);
+$("#edUnpriced").addEventListener("change", renderEditor);
+
+/* ---------- review queue ---------- */
+function renderReview(){
+  const items = state.products.filter((p)=>p.needs_review);
+  $("#revCount").textContent = items.length;
+  $("#reviewList").innerHTML = items.length ? items.map((p)=>`
+    <div class="review-item">
+      ${p.thumb_url ? `<img src="${p.thumb_url}" alt="">` : "<div></div>"}
+      <div>
+        <div style="font-weight:800; direction:ltr; text-align:right">${p.sku_code}</div>
+        <div style="color:var(--steel-soft)">${p.category_ar || ""} — الأبعاد الخام في الكتالوج: ${p.raw_dimensions || "—"} (${p.raw_unit_detected || "؟"})</div>
+        <div>المقروء حالياً: ${p.width_cm ?? "—"} × ${p.depth_cm ?? "—"} × ${p.height_cm ?? "—"} سم</div>
+        <div class="row" style="margin-top:8px">
+          ${p.page_url ? `<a href="${p.page_url}" target="_blank" rel="noopener" style="color:var(--glacier); font-weight:700">فتح صفحة الكتالوج</a>` : ""}
+          <button class="btn" style="min-height:44px; padding:8px 16px" data-clear="${p.sku_code}" type="button">تم التحقق — مسح العلم</button>
+        </div>
+      </div>
+    </div>`).join("") : "<p>لا توجد أصناف بانتظار المراجعة 🎉</p>";
+  document.querySelectorAll("[data-clear]").forEach((b)=> b.addEventListener("click", async ()=>{
+    try{
+      await api("/api/products/" + encodeURIComponent(b.dataset.clear),
+        { method:"PATCH", body: JSON.stringify({ needs_review: false }) });
+      toast("تم مسح علم المراجعة");
+      await refresh(false);
+    }catch(e){ toast("تعذر الحفظ"); }
+  }));
+}
+
+/* ---------- settings ---------- */
+async function loadSettings(){
+  const data = await api("/api/settings");
+  const s = data.settings || {};
+  $("#setName").value = s.showroom_name_ar || "";
+  $("#setPhone").value = s.phone_whatsapp || "";
+  $("#setCurrency").value = s.currency || "SAR";
+  $("#setVat").value = s.vat_rate != null ? Math.round(s.vat_rate * 1000) / 10 : 15;
+}
+$("#setSave").addEventListener("click", async ()=>{
+  try{
+    await api("/api/settings", { method:"PATCH", body: JSON.stringify({
+      showroom_name_ar: $("#setName").value || null,
+      phone_whatsapp: $("#setPhone").value || null,
+      currency: $("#setCurrency").value,
+      vat_rate: Number($("#setVat").value || 15) / 100,
+    })});
+    toast("تم حفظ الإعدادات");
+  }catch(e){ toast("تعذر الحفظ"); }
+});
+
+/* ---------- boot ---------- */
+async function refresh(rerenderEditor = true){
+  const snap = await api("/api/products/export-snapshot");
+  state.products = snap.products || [];
+  if(rerenderEditor) renderEditor();
+  renderReview();
+}
+(async ()=>{
+  if(!state.token){ $("#denied").classList.remove("hidden"); return; }
+  try{
+    const me = await api("/api/auth/me");
+    state.role = me.role;
+    if(me.role !== "owner"){ $("#denied").classList.remove("hidden"); return; }
+    $("#adminMain").classList.remove("hidden");
+    await refresh();
+    await loadSettings();
+  }catch(e){ $("#denied").classList.remove("hidden"); }
+})();
+</script>
+</body>
+</html>

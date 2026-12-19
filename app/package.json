@@ -1,0 +1,20 @@
+{
+  "name": "bard-lens",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "test": "bash tests/run_tests.sh",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261129.1",
+    "typescript": "^5.7.2",
+    "wrangler": "^4.0.0"
+  },
+  "dependencies": {
+    "fflate": "^0.8.3",
+    "gsap": "^3.12.5"
+  }
+}

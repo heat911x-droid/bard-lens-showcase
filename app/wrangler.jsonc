@@ -1,0 +1,55 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "bard-lens",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-29",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/api/*"
+    ]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "bard-lens-db",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "BUCKET",
+      "bucket_name": "bard-lens-assets"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "KV",
+      "id": "00000000000000000000000000000000"
+    }
+  ],
+  "services": [
+    {
+      "binding": "SOL_PROXY",
+      "service": "sol-proxy"
+    },
+    {
+      "binding": "UNIFIED_PROXY",
+      "service": "unified-proxy"
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  },
+  "vars": {
+    "UNIFIED_PROXY_VISION_MODEL": "gpt-6.1-sol-medium",
+    "UNIFIED_PROXY_TEXT_MODEL": "gpt-6.1-sol-low",
+    "UNIFIED_PROXY_BACKUP_MODEL": "deepseek-v4.1-flash",
+    "GEMINI_VISION_STAGE1_MODEL": "gemini-3.5-flash-lite",
+    "GEMINI_VISION_STAGE2_MODEL": "gemini-3.8-flash",
+    "GEMINI_VISION_FALLBACK_MODEL": "gemini-3.1-flash-lite"
+  },
+  "previews": {}
+}

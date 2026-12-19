@@ -1,0 +1,717 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14242E">
+<title>BARD-LENS — شاشة أرض المعرض</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Cairo:wght@600;800&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ice:#F4F8FA; --card:#FFFFFF; --ink:#14242E; --steel:#2C4A5A; --steel-soft:#52707F;
+    --line:#D7E1E7; --glacier:#087EA4; --cooler:#0E7C86; --freezer:#2456A6;
+    --amber:#B45309; --danger:#B3261E; --wa:#1FA855;
+    --radius:12px;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+  html,body{margin:0; padding:0}
+  body{
+    font-family:"IBM Plex Sans Arabic","Cairo",system-ui,sans-serif;
+    background:var(--ice); color:var(--ink); font-size:16px; line-height:1.55;
+    font-variant-numeric:tabular-nums;
+  }
+  button{font-family:inherit; cursor:pointer}
+  input,select{font-family:inherit}
+  .hidden{display:none !important}
+
+  /* ---------- login ---------- */
+  #loginView{min-height:100dvh; display:flex; align-items:center; justify-content:center; padding:20px}
+  .login-box{background:var(--ink); color:#fff; border-radius:18px; padding:32px 26px; width:100%; max-width:380px; text-align:center}
+  .login-box svg{width:54px; height:54px}
+  .login-box h1{font-family:"Cairo",sans-serif; font-size:26px; margin:10px 0 2px}
+  .login-box p{color:#A8D8EA; margin:0 0 22px; font-size:14px}
+  .login-box input{
+    width:100%; font-size:26px; text-align:center; letter-spacing:8px; padding:14px;
+    border-radius:10px; border:2px solid var(--steel); background:#0D1A21; color:#fff;
+  }
+  .login-box button{
+    width:100%; margin-top:14px; padding:15px; font-size:18px; font-weight:700;
+    background:var(--glacier); color:#fff; border:0; border-radius:10px; min-height:56px;
+  }
+  .login-err{color:#FFB4A8; min-height:24px; margin-top:10px; font-size:14px}
+
+  /* ---------- chrome ---------- */
+  .topbar{
+    position:sticky; top:0; z-index:40; background:var(--ink); color:#fff;
+    display:flex; align-items:center; gap:10px; padding:10px 14px;
+  }
+  .topbar .brand{font-family:"Cairo",sans-serif; font-weight:800; font-size:18px}
+  .topbar .shop{color:#A8D8EA; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .topbar .spacer{flex:1}
+  .role-badge{background:var(--glacier); border-radius:999px; padding:3px 12px; font-size:13px; font-weight:700}
+  .role-badge.sales{background:var(--steel-soft)}
+  .topbar a,.topbar button.link{
+    color:#fff; background:transparent; border:1px solid var(--steel); border-radius:8px;
+    padding:7px 12px; font-size:14px; text-decoration:none; min-height:40px;
+  }
+  main{max-width:860px; margin:0 auto; padding:14px 14px 90px}
+
+  /* ---------- camera hero ---------- */
+  .camera-hero{display:grid; grid-template-columns:1fr auto; gap:10px; margin-bottom:8px}
+  .btn-camera{
+    background:var(--ink); color:#fff; border:0; border-radius:16px; min-height:92px;
+    font-size:21px; font-weight:700; display:flex; align-items:center; justify-content:center; gap:12px;
+    will-change:transform;
+  }
+  .btn-camera svg{width:34px; height:34px; flex:none}
+  .btn-gallery{
+    background:var(--card); color:var(--steel); border:2px solid var(--line); border-radius:16px;
+    min-width:92px; font-size:15px; font-weight:600; padding:8px;
+  }
+  .hint-row{display:flex; gap:8px; align-items:center; margin:6px 0 14px; flex-wrap:wrap}
+  .hint-row .lbl{font-size:14px; color:var(--steel-soft)}
+  .chip{
+    border:2px solid var(--line); background:var(--card); color:var(--steel);
+    border-radius:999px; padding:8px 16px; font-size:15px; font-weight:600; min-height:44px;
+  }
+  .chip.on{background:var(--steel); color:#fff; border-color:var(--steel)}
+  .status-line{min-height:26px; color:var(--steel); font-weight:600}
+
+  /* ---------- identify result ---------- */
+  #identifyResult{background:var(--card); border:1.5px solid var(--line); border-radius:16px; padding:14px; margin-bottom:18px}
+  .fam-tabs{display:flex; gap:8px; margin-bottom:12px; flex-wrap:wrap}
+  .fam-tab{border:2px solid var(--line); background:var(--ice); border-radius:10px; padding:9px 14px; font-weight:700; font-size:14px; min-height:44px}
+  .fam-tab.on{border-color:var(--glacier); background:#E7F4F9; color:var(--ink)}
+  .result-grid{display:grid; grid-template-columns:128px 1fr; gap:14px}
+  .result-grid img{width:128px; height:128px; object-fit:cover; border-radius:10px; border:1px solid var(--line); background:var(--ice)}
+  .badges{display:flex; gap:6px; flex-wrap:wrap; margin-bottom:6px}
+  .badge{font-size:12.5px; font-weight:700; border-radius:6px; padding:2px 9px; background:var(--ice); color:var(--steel); border:1px solid var(--line)}
+  .badge.conf{background:#E7F4F9; color:var(--glacier); border-color:#BEE0EE}
+  .badge.warn{background:#FDF0E2; color:var(--amber); border-color:#F3D9B8}
+  .sku-title{font-family:"Cairo",sans-serif; font-size:21px; font-weight:800; direction:ltr; text-align:right}
+  .cat-line{color:var(--steel-soft); font-size:14.5px}
+  .reason{color:var(--steel); font-size:14.5px; margin-top:4px}
+  .pills{display:flex; gap:8px; flex-wrap:wrap; margin:14px 0 4px}
+  .pill{
+    border:2px solid var(--line); background:#fff; border-radius:10px; padding:9px 13px;
+    font-weight:700; font-size:14.5px; min-height:46px; direction:ltr;
+  }
+  .pill small{display:block; direction:rtl; font-weight:600; font-size:12px; color:var(--steel-soft)}
+  .pill.on.cooler{border-color:var(--cooler); background:#E6F4F5}
+  .pill.on.freezer{border-color:var(--freezer); background:#E8EFFA}
+  .pill.on{border-color:var(--glacier); background:#E7F4F9}
+  .spec-grid{display:grid; grid-template-columns:1fr 1fr; gap:6px 16px; margin-top:12px; font-size:15px}
+  .spec-grid b{color:var(--steel-soft); font-weight:600; font-size:13.5px; display:block}
+  .feat-list{margin:10px 0 0; padding-inline-start:18px; color:var(--steel); font-size:14.5px}
+  .price-row{display:flex; align-items:flex-end; gap:14px; margin-top:14px; flex-wrap:wrap}
+  .price-big{font-size:34px; font-weight:800; line-height:1.1}
+  .price-big small{font-size:16px; color:var(--steel-soft); font-weight:600}
+  .price-na{font-size:19px; font-weight:700; color:var(--amber)}
+  .vat-toggle{display:flex; align-items:center; gap:8px; font-size:14.5px; font-weight:600; color:var(--steel)}
+  .vat-toggle input{width:22px; height:22px; accent-color:var(--glacier)}
+  .btn-wa{
+    display:flex; align-items:center; justify-content:center; gap:10px; width:100%;
+    background:var(--wa); color:#fff; border:0; border-radius:12px; min-height:58px;
+    font-size:18px; font-weight:700; margin-top:14px; text-decoration:none;
+  }
+  .btn-page{display:inline-block; margin-top:10px; color:var(--glacier); font-weight:700; font-size:14.5px}
+  .btn-edit{
+    width:100%; margin-top:10px; min-height:52px; border-radius:12px; border:2px solid var(--steel);
+    background:#fff; color:var(--steel); font-size:16px; font-weight:700;
+  }
+
+  /* ---------- search & cards ---------- */
+  .search-box{display:flex; gap:8px; margin:18px 0 10px}
+  .search-box input{
+    flex:1; font-size:18px; padding:13px 16px; border:2px solid var(--line);
+    border-radius:12px; background:#fff; min-height:56px;
+  }
+  .chips{display:flex; gap:8px; overflow-x:auto; padding-bottom:6px; scrollbar-width:none}
+  .chips::-webkit-scrollbar{display:none}
+  .filters{display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0 4px}
+  .filters input[type=number]{width:96px; padding:10px; font-size:16px; border:2px solid var(--line); border-radius:10px; min-height:48px}
+  .filters label{font-size:14.5px; font-weight:600; color:var(--steel); display:flex; gap:7px; align-items:center}
+  .filters input[type=checkbox]{width:21px; height:21px; accent-color:var(--glacier)}
+  .count-line{color:var(--steel-soft); font-size:14px; margin:8px 0}
+  .cards{display:grid; grid-template-columns:1fr; gap:10px}
+  @media(min-width:640px){.cards{grid-template-columns:1fr 1fr}}
+  .card{
+    background:var(--card); border:1.5px solid var(--line); border-radius:var(--radius);
+    padding:12px; display:grid; grid-template-columns:86px 1fr; gap:12px; text-align:right;
+    width:100%; font-size:15px; color:var(--ink);
+  }
+  .card img{width:86px; height:86px; object-fit:cover; border-radius:8px; border:1px solid var(--line); background:var(--ice)}
+  .card .sku{font-family:"Cairo",sans-serif; font-weight:800; font-size:16.5px; direction:ltr; text-align:right}
+  .card .cat{color:var(--steel-soft); font-size:13.5px}
+  .card .dims{color:var(--steel); font-size:14px; margin-top:2px}
+  .card .foot{display:flex; justify-content:space-between; align-items:center; margin-top:6px; gap:8px}
+  .card .price{font-size:20px; font-weight:800}
+  .card .price small{font-size:12.5px; color:var(--steel-soft); font-weight:600}
+  .stock{font-size:12.5px; font-weight:700; border-radius:6px; padding:2px 8px; background:#E9F6EE; color:#157347}
+  .stock.out{background:#FDECEA; color:var(--danger)}
+  .stock.soon{background:#FDF0E2; color:var(--amber)}
+
+  /* ---------- drawer & toast ---------- */
+  #drawerWrap{position:fixed; inset:0; background:rgba(20,36,46,.45); z-index:60; display:flex; align-items:flex-end; justify-content:center}
+  #drawer{background:#fff; width:100%; max-width:560px; border-radius:18px 18px 0 0; padding:20px 18px 28px; will-change:transform}
+  #drawer h3{margin:0 0 4px; font-size:19px}
+  #drawer .dsku{direction:ltr; text-align:right; color:var(--steel-soft); font-weight:700; margin-bottom:12px}
+  #drawer label{display:block; font-weight:600; color:var(--steel); margin-top:12px; font-size:14.5px}
+  #drawer input,#drawer select{width:100%; padding:12px; font-size:17px; border:2px solid var(--line); border-radius:10px; margin-top:5px; min-height:52px}
+  #drawer .row{display:flex; gap:10px; margin-top:18px}
+  #drawer .save{flex:1; background:var(--glacier); color:#fff; border:0; border-radius:10px; min-height:54px; font-size:17px; font-weight:700}
+  #drawer .cancel{flex:1; background:#fff; border:2px solid var(--line); border-radius:10px; min-height:54px; font-size:17px; font-weight:700}
+  #toast{
+    position:fixed; bottom:22px; right:50%; transform:translateX(50%); z-index:80;
+    background:var(--ink); color:#fff; padding:12px 22px; border-radius:999px; font-weight:700;
+    opacity:0; pointer-events:none; max-width:92vw; text-align:center;
+  }
+  .offline-note{background:#FDF0E2; color:var(--amber); border:1px solid #F3D9B8; border-radius:10px; padding:8px 12px; font-size:14px; font-weight:600; margin-bottom:10px}
+</style>
+</head>
+<body>
+
+<!-- ===================== LOGIN ===================== -->
+<div id="loginView">
+  <form class="login-box" id="loginForm">
+    <svg viewBox="0 0 24 24" fill="none" stroke="#A8D8EA" stroke-width="1.6" stroke-linecap="round">
+      <path d="M12 2v20M4 6l16 12M20 6L4 18M12 2l-2 3m2-3 2 3M12 22l-2-3m2 3 2-3M4 6l3.4.6M4 6l.6 3.4M20 18l-3.4-.6m3.4.6-.6-3.4M20 6l-3.4.6M20 6l-.6 3.4M4 18l3.4-.6M4 18l.6-3.4"/>
+    </svg>
+    <h1>BARD-LENS</h1>
+    <p>معرض التبريد والتكييف — بحث فوري بالكاميرا</p>
+    <input id="pinInput" type="password" inputmode="numeric" autocomplete="off"
+           placeholder="رمز الدخول" aria-label="رمز الدخول">
+    <button type="submit">دخول</button>
+    <div class="login-err" id="loginErr"></div>
+  </form>
+</div>
+
+<!-- ===================== APP ===================== -->
+<div id="appView" class="hidden">
+  <header class="topbar">
+    <div>
+      <div class="brand">BARD-LENS</div>
+      <div class="shop" id="shopName">المعرض</div>
+    </div>
+    <div class="spacer"></div>
+    <a href="/admin.html" id="adminLink" class="hidden">الإدارة</a>
+    <span class="role-badge" id="roleBadge">مالك</span>
+    <button class="link" id="logoutBtn" type="button">خروج</button>
+  </header>
+
+  <main>
+    <div class="offline-note hidden" id="offlineNote">وضع عدم الاتصال — البحث يعمل من نسخة الكتالوج المحفوظة على الجهاز</div>
+
+    <div class="camera-hero">
+      <button class="btn-camera" id="camBtn" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+          <circle cx="12" cy="13" r="4"/>
+        </svg>
+        صوّر المنتج بالكاميرا
+      </button>
+      <button class="btn-gallery" id="galBtn" type="button">من المعرض</button>
+    </div>
+    <input type="file" id="camInput" accept="image/*" capture="environment" class="hidden">
+    <input type="file" id="galInput" accept="image/*" class="hidden">
+
+    <div class="hint-row">
+      <span class="lbl">تلميح اختياري:</span>
+      <button class="chip hint-chip on" data-hint="" type="button">بدون</button>
+      <button class="chip hint-chip" data-hint="cooler" type="button">تبريد</button>
+      <button class="chip hint-chip" data-hint="freezer" type="button">تجميد</button>
+    </div>
+    <div class="status-line" id="identifyStatus"></div>
+
+    <!-- identify result -->
+    <section id="identifyResult" class="hidden">
+      <div class="fam-tabs" id="famTabs"></div>
+      <div id="famBody"></div>
+    </section>
+
+    <!-- search -->
+    <div class="search-box">
+      <input id="q" type="search" placeholder="ابحث: ثلاجة حلويات 150، فريزر أسود، bc1300، مكيف 24…" aria-label="بحث">
+    </div>
+
+    <!-- V2: instant VAT quotation drawer (static asset; the Worker
+         bundle pays 0 bytes for this UI) -->
+    <div class="quote-bar">
+      <button class="btn-gallery" id="quoteBtn" type="button">إنشاء عرض سعر</button>
+    </div>
+    <section id="quoteDrawer" class="hidden">
+      <label>اسم العميل (اختياري)
+        <input id="quoteCustomer" type="text" placeholder="أبو محمد"></label>
+      <label>الموديلات — كل سطر: الكود ثم الكمية
+        <textarea id="quoteItems" rows="4" placeholder="BC-400 2&#10;MCP8960 1"></textarea></label>
+      <button class="btn-camera" id="quoteCreate" type="button">إنشاء العرض</button>
+      <div class="status-line" id="quoteStatus"></div>
+      <div id="quoteResult"></div>
+    </section>
+    <div class="chips" id="bizChips"></div>
+    <div class="filters">
+      <label>العرض من <input type="number" id="minW" inputmode="numeric" placeholder="سم"></label>
+      <label>إلى <input type="number" id="maxW" inputmode="numeric" placeholder="سم"></label>
+      <label><input type="checkbox" id="pricedOnly"> المسعّر فقط</label>
+    </div>
+    <div class="count-line" id="countLine"></div>
+    <div class="cards" id="cards"></div>
+  </main>
+</div>
+
+<!-- quick price edit drawer (owner) -->
+<div id="drawerWrap" class="hidden">
+  <div id="drawer">
+    <h3>تعديل سريع</h3>
+    <div class="dsku" id="drawerSku"></div>
+    <label>سعر التجزئة <input type="number" id="dRetail" inputmode="decimal" step="0.01"></label>
+    <label>حالة المخزون
+      <select id="dStock">
+        <option value="">— غير محدد —</option>
+        <option value="متوفر">متوفر</option>
+        <option value="غير متوفر">غير متوفر</option>
+        <option value="قريبا">قريباً</option>
+      </select>
+    </label>
+    <div class="row">
+      <button class="save" id="drawerSave" type="button">حفظ</button>
+      <button class="cancel" id="drawerCancel" type="button">إلغاء</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script src="/js/gsap.min.js"></script>
+<script src="/js/ScrollTrigger.min.js"></script>
+<script src="/js/Flip.min.js"></script>
+<script>
+"use strict";
+gsap.registerPlugin(ScrollTrigger, Flip);
+const REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const DUR = REDUCED ? 0 : 0.32;
+
+const $ = (s) => document.querySelector(s);
+const state = {
+  token: localStorage.getItem("bl_token") || null,
+  role: null, tenant: null, products: [],
+  biz: "", hint: "", vatIncl: false,
+  famData: null, famIdx: 0, curSku: null, drawerSku: null,
+};
+
+/* ---------- Arabic normalization (identical rules to the server) ---------- */
+function normalizeAr(s){
+  if(!s) return "";
+  let t = String(s).normalize("NFKC");
+  t = t.replace(/[أإآ]/g,"ا").replace(/ة/g,"ه").replace(/ى/g,"ي");
+  t = t.replace(/[ً-ٰٟ]/g,"");
+  t = t.replace(/[٠-٩]/g,(d)=>"٠١٢٣٤٥٦٧٨٩".indexOf(d));
+  t = t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim().replace(/\s+/g," ");
+  return t;
+}
+const codeKey = (c)=>String(c||"").toLowerCase().replace(/[^a-z0-9]/g,"");
+const fmt = (n)=> n==null ? null : Number(n).toLocaleString("en-US",{maximumFractionDigits:2});
+const curLabel = ()=> state.tenant?.currency === "EGP" ? "ج.م" : "ر.س";
+const vatRate = ()=> Number(state.tenant?.vat_rate ?? 0.15);
+function priceShown(p){
+  if(p.retail_price == null) return null;
+  return state.vatIncl ? p.retail_price * (1 + vatRate()) : p.retail_price;
+}
+function dimsText(p){
+  if(p.dimension_note_ar) return p.dimension_note_ar;
+  const d = [p.width_cm, p.depth_cm, p.height_cm];
+  if(d.some((v)=>v==null)) return "الأبعاد غير مكتملة في الكتالوج";
+  return `${d[0]} × ${d[1]} × ${d[2]} سم`;
+}
+function stockBadge(p){
+  if(p.stock_status === "متوفر") return '<span class="stock">متوفر</span>';
+  if(p.stock_status === "غير متوفر") return '<span class="stock out">غير متوفر</span>';
+  if(p.stock_status === "قريبا") return '<span class="stock soon">قريباً</span>';
+  return "";
+}
+function toast(msg){
+  const t = $("#toast"); t.textContent = msg;
+  gsap.to(t, {autoAlpha:1, duration:DUR});
+  gsap.to(t, {autoAlpha:0, duration:DUR, delay:2.2});
+}
+
+/* ---------- API ---------- */
+async function api(path, opts={}){
+  const res = await fetch(path, {
+    ...opts,
+    headers: { "Content-Type":"application/json",
+      ...(state.token ? {Authorization:`Bearer ${state.token}`} : {}),
+      ...(opts.headers||{}) },
+  });
+  if(res.status === 401 && state.token){ logout(); throw new Error("انتهت الجلسة"); }
+  const data = await res.json().catch(()=>({}));
+  if(!res.ok) throw Object.assign(new Error(data.error||("HTTP "+res.status)), {status:res.status, data});
+  return data;
+}
+
+/* ---------- IndexedDB snapshot ---------- */
+function idbOpen(){
+  return new Promise((res, rej)=>{
+    const r = indexedDB.open("bardlens", 1);
+    r.onupgradeneeded = ()=> r.result.createObjectStore("kv");
+    r.onsuccess = ()=> res(r.result); r.onerror = ()=> rej(r.error);
+  });
+}
+async function idbSet(k, v){
+  const db = await idbOpen();
+  return new Promise((res, rej)=>{
+    const tx = db.transaction("kv","readwrite");
+    tx.objectStore("kv").put(v, k);
+    tx.oncomplete = res; tx.onerror = ()=> rej(tx.error);
+  });
+}
+async function idbGet(k){
+  const db = await idbOpen();
+  return new Promise((res, rej)=>{
+    const rq = db.transaction("kv").objectStore("kv").get(k);
+    rq.onsuccess = ()=> res(rq.result || null); rq.onerror = ()=> rej(rq.error);
+  });
+}
+async function loadSnapshot(){
+  const cached = await idbGet("snapshot").catch(()=>null);
+  if(cached){ applySnapshot(cached); }
+  try{
+    const snap = await api("/api/products/export-snapshot");
+    await idbSet("snapshot", snap).catch(()=>{});
+    applySnapshot(snap);
+    $("#offlineNote").classList.add("hidden");
+  }catch(e){
+    if(cached) $("#offlineNote").classList.remove("hidden");
+    else throw e;
+  }
+}
+function applySnapshot(snap){
+  state.tenant = snap.tenant || state.tenant;
+  state.products = snap.products || [];
+  $("#shopName").textContent = state.tenant?.showroom_name_ar || "المعرض";
+  renderList(state.products);
+}
+
+/* ---------- auth ---------- */
+function logout(){
+  localStorage.removeItem("bl_token");
+  state.token = null; state.role = null;
+  $("#appView").classList.add("hidden");
+  $("#loginView").classList.remove("hidden");
+}
+$("#logoutBtn").addEventListener("click", logout);
+$("#loginForm").addEventListener("submit", async (e)=>{
+  e.preventDefault();
+  const pin = $("#pinInput").value.trim();
+  $("#loginErr").textContent = "";
+  try{
+    const res = await fetch("/api/auth/login", { method:"POST",
+      headers:{"Content-Type":"application/json"}, body: JSON.stringify({pin}) });
+    const data = await res.json().catch(()=>({}));
+    if(!res.ok) throw new Error(res.status === 429 ? "محاولات كثيرة — انتظر ربع ساعة" : "رمز الدخول غير صحيح");
+    state.token = data.token; state.role = data.role;
+    localStorage.setItem("bl_token", data.token);
+    await enterApp();
+  }catch(err){ $("#loginErr").textContent = err.message; }
+});
+async function enterApp(){
+  $("#loginView").classList.add("hidden");
+  $("#appView").classList.remove("hidden");
+  const badge = $("#roleBadge");
+  badge.textContent = state.role === "owner" ? "مالك" : "مبيعات";
+  badge.classList.toggle("sales", state.role === "sales");
+  $("#adminLink").classList.toggle("hidden", state.role !== "owner");
+  await loadSnapshot();
+  gsap.from(".camera-hero", {y: REDUCED ? 0 : 14, autoAlpha:0, duration:DUR, ease:"power2.out"});
+}
+
+/* ---------- business chips ---------- */
+const BIZ = ["مخبز وحلويات","سوبر ماركت","ملحمة ولحوم","كافيه وعصائر","صيدلية","منازل وتكييف"];
+$("#bizChips").innerHTML =
+  `<button class="chip biz-chip on" data-biz="" type="button">الكل</button>` +
+  BIZ.map((b)=>`<button class="chip biz-chip" data-biz="${b}" type="button">${b}</button>`).join("");
+document.querySelectorAll(".biz-chip").forEach((c)=> c.addEventListener("click", ()=>{
+  document.querySelectorAll(".biz-chip").forEach((x)=>x.classList.remove("on"));
+  c.classList.add("on"); state.biz = c.dataset.biz; runSearch();
+}));
+document.querySelectorAll(".hint-chip").forEach((c)=> c.addEventListener("click", ()=>{
+  document.querySelectorAll(".hint-chip").forEach((x)=>x.classList.remove("on"));
+  c.classList.add("on"); state.hint = c.dataset.hint;
+}));
+
+/* ---------- product cards ---------- */
+function cardHTML(p){
+  const price = priceShown(p);
+  return `<button class="card" data-sku="${p.sku_code}" type="button">
+    ${p.thumb_url ? `<img src="${p.thumb_url}" alt="" loading="lazy">` : `<img alt="">`}
+    <span>
+      <span class="sku">${p.sku_code}</span>
+      <span class="cat">${p.category_ar || p.category_en || ""}${p.needs_review ? ' · <span style="color:var(--amber);font-weight:700">يحتاج مراجعة</span>' : ""}</span>
+      <span class="dims">${dimsText(p)}</span>
+      <span class="foot">
+        ${price != null ? `<span class="price">${fmt(price)} <small>${curLabel()}${state.vatIncl ? " شامل الضريبة" : ""}</small></span>` : `<span class="price" style="color:var(--amber);font-size:16px">غير مسعّر</span>`}
+        ${stockBadge(p)}
+      </span>
+    </span>
+  </button>`;
+}
+function renderList(list){
+  $("#countLine").textContent = list.length ? `${list.length} منتج` : "لا توجد نتائج مطابقة";
+  $("#cards").innerHTML = list.map(cardHTML).join("");
+  document.querySelectorAll(".card").forEach((el)=>{
+    el.addEventListener("click", ()=>{
+      const p = state.products.find((x)=>x.sku_code === el.dataset.sku);
+      if(p) showProductModal(p);
+    });
+  });
+  if(!REDUCED && list.length){
+    gsap.from("#cards .card", {y:12, autoAlpha:0, duration:0.3, stagger:0.04, ease:"power2.out", clearProps:"all"});
+  }
+}
+function localFilter(){
+  const q = normalizeAr($("#q").value);
+  const tokens = q ? q.split(" ") : [];
+  const minW = parseFloat($("#minW").value), maxW = parseFloat($("#maxW").value);
+  return state.products.filter((p)=>{
+    if(state.biz && !(p.target_business_types_ar||[]).includes(state.biz)) return false;
+    if(!Number.isNaN(minW) && (p.width_cm == null || p.width_cm < minW)) return false;
+    if(!Number.isNaN(maxW) && (p.width_cm == null || p.width_cm > maxW)) return false;
+    if($("#pricedOnly").checked && p.retail_price == null) return false;
+    if(tokens.length){
+      const hay = (p.search_normalized || "") + " " + codeKey(p.sku_code);
+      return tokens.every((t)=> hay.includes(t) || codeKey(p.sku_code).startsWith(t));
+    }
+    return true;
+  });
+}
+let searchTimer = null;
+async function runSearch(){
+  const q = $("#q").value.trim();
+  if(!q && !state.biz){ renderList(localFilter()); return; }
+  if(navigator.onLine){
+    try{
+      const params = new URLSearchParams();
+      if(q) params.set("q", q);
+      if(state.biz) params.set("business_type", state.biz);
+      const minW = $("#minW").value, maxW = $("#maxW").value;
+      if(minW) params.set("min_width_cm", minW);
+      if(maxW) params.set("max_width_cm", maxW);
+      if($("#pricedOnly").checked) params.set("priced_only", "1");
+      params.set("limit", "80");
+      const data = await api("/api/products?" + params.toString());
+      // merge server rows into local state so cards resolve full objects
+      const byCode = new Map(state.products.map((p)=>[p.sku_code, p]));
+      renderList(data.products.map((p)=> ({...byCode.get(p.sku_code), ...p})));
+      return;
+    }catch(e){ /* fall through to offline filter */ }
+  }
+  renderList(localFilter());
+}
+$("#q").addEventListener("input", ()=>{ clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 260); });
+["minW","maxW","pricedOnly"].forEach((id)=> $("#"+id).addEventListener("change", runSearch));
+
+/* ---------- product detail (from card tap) ---------- */
+function showProductModal(p){
+  state.famData = { families: [{ family_id: p.visual_family_id, score: 100,
+    products: state.products.filter((x)=>x.visual_family_id === p.visual_family_id) }] };
+  state.famIdx = 0;
+  renderIdentifyResult(null, p.sku_code);
+  $("#identifyResult").scrollIntoView({behavior: REDUCED ? "auto" : "smooth", block:"start"});
+}
+
+/* ---------- identify ---------- */
+function compressImage(file){
+  return new Promise((res, rej)=>{
+    const img = new Image();
+    img.onload = ()=>{
+      const scale = Math.min(1, 1024 / Math.max(img.width, img.height));
+      const cv = document.createElement("canvas");
+      cv.width = Math.round(img.width * scale); cv.height = Math.round(img.height * scale);
+      cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+      URL.revokeObjectURL(img.src);
+      res(cv.toDataURL("image/jpeg", 0.82).split(",")[1]);
+    };
+    img.onerror = rej;
+    img.src = URL.createObjectURL(file);
+  });
+}
+async function identify(file){
+  if(!file) return;
+  const st = $("#identifyStatus");
+  st.textContent = "جارٍ تحليل الصورة…";
+  try{
+    const b64 = await compressImage(file);
+    const hint = state.hint ? { cooling_mode: state.hint } : {};
+    const data = await api("/api/identify", { method:"POST",
+      body: JSON.stringify({ image_base64: b64, hint }) });
+    st.textContent = "";
+    state.famData = data; state.famIdx = 0;
+    renderIdentifyResult(data);
+    toast(data.match_type === "nameplate_exact" ? "تم التعرف على الكود مباشرة" : "تم العثور على أقرب العائلات");
+  }catch(e){
+    st.textContent = e.status === 429 ? "تم تجاوز حد عمليات البحث بالكاميرا — حاول لاحقاً"
+      : e.status === 502 ? "محرك التعرف غير متاح حالياً — استخدم البحث النصي"
+      : "تعذر تحليل الصورة — تحقق من الاتصال وحاول مجدداً";
+  }
+}
+$("#camBtn").addEventListener("click", ()=> $("#camInput").click());
+$("#galBtn").addEventListener("click", ()=> $("#galInput").click());
+$("#camInput").addEventListener("change", (e)=> identify(e.target.files[0]));
+$("#galInput").addEventListener("change", (e)=> identify(e.target.files[0]));
+
+const ENGINE_AR = { sol_proxy:"المحرك الأساسي", workers_ai:"الذكاء الاحتياطي", demo:"وضع تجريبي", test_hook:"اختبار" };
+function renderIdentifyResult(data, preselectSku){
+  const box = $("#identifyResult");
+  box.classList.remove("hidden");
+  const fams = state.famData.families || [];
+  $("#famTabs").innerHTML = fams.map((f, i)=>
+    `<button class="fam-tab ${i===state.famIdx?"on":""}" data-i="${i}" type="button">عائلة ${i+1} — ${f.products.length} موديل</button>`).join("");
+  document.querySelectorAll(".fam-tab").forEach((t)=> t.addEventListener("click", ()=>{
+    state.famIdx = Number(t.dataset.i); renderIdentifyResult(state.famData);
+  }));
+  const fam = fams[state.famIdx];
+  if(!fam){ $("#famBody").innerHTML = "<p>لا توجد عائلات مطابقة</p>"; return; }
+  const sku = preselectSku || state.curSku && fam.products.some((p)=>p.sku_code===state.curSku)
+    ? (preselectSku || state.curSku) : fam.products[0].sku_code;
+  state.curSku = sku;
+  const p = fam.products.find((x)=>x.sku_code === sku);
+  const fp = state.famData.fingerprint;
+  const price = priceShown(p);
+  const conf = fp?.confidence != null ? Math.round(fp.confidence * 100) : null;
+  $("#famBody").innerHTML = `
+    <div class="result-grid">
+      ${p.page_url ? `<img src="${p.thumb_url || p.page_url}" alt="">` : ""}
+      <div>
+        <div class="badges">
+          ${conf != null ? `<span class="badge conf">ثقة ${conf}%</span>` : ""}
+          ${state.famData.engine ? `<span class="badge">${ENGINE_AR[state.famData.engine] || state.famData.engine}</span>` : ""}
+          ${state.famData.match_type === "nameplate_exact" ? `<span class="badge conf">مطابقة كود مباشرة</span>` : ""}
+          ${p.needs_review ? `<span class="badge warn">يحتاج مراجعة المالك</span>` : ""}
+        </div>
+        <div class="sku-title">${p.sku_code}</div>
+        <div class="cat-line">${p.category_ar || ""} — ${p.brand || ""}</div>
+        ${fp?.reasoning_ar ? `<div class="reason">${fp.reasoning_ar}</div>` : ""}
+      </div>
+    </div>
+    <div class="pills" id="variantPills">
+      ${fam.products.map((v)=>{
+        const mode = v.cooling_mode === "freezer" ? "تجميد" : v.cooling_mode === "cooler" ? "تبريد" : v.cooling_mode === "dual" ? "تبريد/تجميد" : "";
+        return `<button class="pill ${v.sku_code===sku?"on "+(v.cooling_mode||""):""}" data-sku="${v.sku_code}" type="button">${v.sku_code}<small>${mode}${v.width_cm ? " — " + v.width_cm + " سم" : ""}</small></button>`;
+      }).join("")}
+    </div>
+    <div id="variantDetail">
+      <div class="spec-grid">
+        <div><b>الأبعاد (عرض × عمق × ارتفاع)</b>${dimsText(p)}</div>
+        <div><b>الكمبروسور</b>${p.compressor_brand || "—"}</div>
+        <div><b>درجة الحرارة</b>${p.temp_range_c || "—"}</div>
+        <div><b>السعة</b>${p.volume_liters ? p.volume_liters + " لتر" : "—"}</div>
+        <div><b>عدد الأبواب</b>${p.door_count ?? "—"}</div>
+        <div><b>الحالة</b>${p.stock_status || "—"}</div>
+      </div>
+      ${(p.features_ar && p.features_ar.length) ? `<ul class="feat-list">${p.features_ar.slice(0,5).map((f)=>`<li>${f}</li>`).join("")}</ul>` : ""}
+      <div class="price-row">
+        ${price != null
+          ? `<div class="price-big">${fmt(price)} <small>${curLabel()}</small></div>`
+          : `<div class="price-na">السعر غير مُدخل بعد</div>`}
+        <label class="vat-toggle"><input type="checkbox" id="vatToggle" ${state.vatIncl?"checked":""}> شامل الضريبة (${Math.round(vatRate()*100)}%)</label>
+      </div>
+      <a class="btn-wa" href="${waLink(p)}" target="_blank" rel="noopener">إرسال عرض سعر واتساب</a>
+      ${p.page_url ? `<a class="btn-page" href="${p.page_url}" target="_blank" rel="noopener">صورة صفحة الكتالوج الأصلية</a>` : ""}
+      ${state.role === "owner" ? `<button class="btn-edit" id="quickEditBtn" type="button">تعديل السعر والحالة</button>` : ""}
+    </div>`;
+  document.querySelectorAll("#variantPills .pill").forEach((el)=>{
+    el.addEventListener("click", ()=>{
+      const flipState = Flip.getState("#variantDetail");
+      state.curSku = el.dataset.sku;
+      renderIdentifyResult(state.famData);
+      Flip.from(flipState, {duration: DUR, ease:"power2.out", nested:true});
+    });
+  });
+  const vt = $("#vatToggle");
+  if(vt) vt.addEventListener("change", ()=>{ state.vatIncl = vt.checked; renderIdentifyResult(state.famData); renderList(localFilter()); });
+  const qe = $("#quickEditBtn");
+  if(qe) qe.addEventListener("click", ()=> openDrawer(p));
+  if(!REDUCED){
+    gsap.fromTo("#identifyResult", {y:16, autoAlpha:0}, {y:0, autoAlpha:1, duration:0.4, ease:"power2.out"});
+  }
+}
+function waLink(p){
+  const price = priceShown(p);
+  const lines = [
+    `عرض سعر — ${p.sku_code}`,
+    p.category_ar ? `النوع: ${p.category_ar}` : null,
+    `الأبعاد: ${dimsText(p)}`,
+    p.compressor_brand ? `الكمبروسور: ${p.compressor_brand}` : null,
+    price != null ? `السعر: ${fmt(price)} ${curLabel()}${state.vatIncl ? " (شامل الضريبة)" : ""}` : "السعر: عند الطلب",
+    state.tenant?.showroom_name_ar ? state.tenant.showroom_name_ar : null,
+  ].filter(Boolean).join("\n");
+  return "https://wa.me/?text=" + encodeURIComponent(lines);
+}
+
+/* ---------- owner quick-edit drawer ---------- */
+function openDrawer(p){
+  state.drawerSku = p.sku_code;
+  $("#drawerSku").textContent = p.sku_code;
+  $("#dRetail").value = p.retail_price ?? "";
+  $("#dStock").value = p.stock_status || "";
+  $("#drawerWrap").classList.remove("hidden");
+  gsap.fromTo("#drawer", {y: REDUCED ? 0 : 60}, {y:0, duration:DUR, ease:"power2.out"});
+}
+function closeDrawer(){ $("#drawerWrap").classList.add("hidden"); }
+$("#drawerCancel").addEventListener("click", closeDrawer);
+$("#drawerWrap").addEventListener("click", (e)=>{ if(e.target === e.currentTarget) closeDrawer(); });
+$("#drawerSave").addEventListener("click", async ()=>{
+  const body = { retail_price: $("#dRetail").value === "" ? null : Number($("#dRetail").value),
+                 stock_status: $("#dStock").value || null };
+  try{
+    const data = await api("/api/products/" + encodeURIComponent(state.drawerSku),
+      { method:"PATCH", body: JSON.stringify(body) });
+    const i = state.products.findIndex((x)=>x.sku_code === state.drawerSku);
+    if(i >= 0) state.products[i] = {...state.products[i], ...data.product};
+    const fi = state.famData?.families?.[state.famIdx]?.products?.findIndex((x)=>x.sku_code === state.drawerSku);
+    if(fi >= 0) state.famData.families[state.famIdx].products[fi] = {...state.famData.families[state.famIdx].products[fi], ...data.product};
+    closeDrawer(); toast("تم الحفظ");
+    renderIdentifyResult(state.famData); renderList(localFilter());
+  }catch(e){ toast("تعذر الحفظ — تحقق من الاتصال"); }
+});
+
+/* ---------- boot ---------- */
+if("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(()=>{});
+/* V2 quote drawer: parse "SKU qty" lines, POST /api/quotes, show
+   the signed print link. Retail prices only — the API never returns
+   cost/wholesale/min_price. */
+$("#quoteBtn").addEventListener("click", ()=> $("#quoteDrawer").classList.toggle("hidden"));
+$("#quoteCreate").addEventListener("click", async ()=>{
+  const items = $("#quoteItems").value.split("\n").map(l=>l.trim()).filter(Boolean)
+    .map(l=>{ const p=l.split(/\s+/); return { sku:p[0], qty: parseInt(p[1]||"1",10)||1 }; });
+  const st = $("#quoteStatus"); st.textContent = "جارٍ إنشاء العرض…";
+  try {
+    const data = await api("/api/quotes", { method:"POST",
+      body: JSON.stringify({ customer_name: $("#quoteCustomer").value.trim() || undefined, items }) });
+    st.textContent = "";
+    $("#quoteResult").innerHTML =
+      `<p>تم إنشاء <b>${data.quote.quote_no}</b> — الإجمالي شامل الضريبة: <b>${data.quote.total}</b></p>` +
+      (data.url ? `<p><a href="${data.url}" target="_blank" rel="noopener">فتح العرض للطباعة / المشاركة</a></p>` : "");
+  } catch(e) {
+    st.textContent = "تعذّر إنشاء العرض: " + (e.message || e) +
+      " — تأكد أن كل الموديلات موجودة ومسعّرة.";
+  }
+});
+window.addEventListener("online", ()=> $("#offlineNote").classList.add("hidden"));
+window.addEventListener("offline", ()=> $("#offlineNote").classList.remove("hidden"));
+(async ()=>{
+  if(state.token){
+    try{
+      const me = await api("/api/auth/me");
+      state.role = me.role;
+      await enterApp();
+    }catch(e){ logout(); }
+  }
+})();
+</script>
+</body>
+</html>
