@@ -67,6 +67,7 @@
   <div class="spacer"></div>
   <button id="privacyBtn" type="button">إخفاء أسعار التكلفة</button>
   <a href="/">شاشة المعرض</a>
+  <button id="logoutBtn" type="button">خروج</button>
 </header>
 
 <div class="denied hidden" id="denied">
@@ -126,7 +127,7 @@
       <label class="f">اسم المعرض <input type="text" id="setName" style="min-width:210px"></label>
       <label class="f">رقم واتساب المعرض <input type="text" id="setPhone" inputmode="tel" placeholder="1555xxxxxxxx" style="min-width:180px"></label>
       <label class="f">العملة
-        <select id="setCurrency"><option value="SAR">ريال سعودي (SAR)</option><option value="EGP">جنيه مصري (EGP)</option></select>
+        <select id="setCurrency"><option value="SAR">ريال سعودي (SAR)</option><option value="EGP">جنيه مصري (EGP)</option><option value="USD">دولار أمريكي (USD)</option><option value="AED">درهم إماراتي (AED)</option></select>
       </label>
       <label class="f">ضريبة القيمة المضافة % <input type="number" id="setVat" step="0.1" min="0" max="40" style="width:110px"></label>
       <button class="btn" id="setSave" type="button">حفظ الإعدادات</button>
@@ -141,22 +142,48 @@
 "use strict";
 const REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const $ = (s)=>document.querySelector(s);
-const state = { token: localStorage.getItem("bl_token") || null, role: null,
-  products: [], importRows: null };
+const state = { role: null, products: [], importRows: null };
+function esc(s){
+  return String(s ?? "")
+    .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+    .replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+}
+function safeUrl(u){
+  if(typeof u !== "string") return "";
+  const s = u.trim();
+  if(!s) return "";
+  if(s.startsWith("/") && !s.startsWith("//")) return s;
+  try{
+    const parsed = new URL(s, location.origin);
+    if(parsed.origin === location.origin && (parsed.protocol === "https:" || parsed.protocol === "http:")){
+      return parsed.pathname + parsed.search + parsed.hash;
+    }
+  }catch(_){}
+  return "";
+}
 const fmt = (n)=> n==null ? "—" : Number(n).toLocaleString("en-US",{maximumFractionDigits:2});
+const fmtCell = (v)=> v == null ? "—" : (typeof v === "number" ? fmt(v) : String(v));
 function toast(msg){
   const t = $("#toast"); t.textContent = msg;
   gsap.to(t, {autoAlpha:1, duration:REDUCED?0:0.3});
   gsap.to(t, {autoAlpha:0, duration:REDUCED?0:0.3, delay:2.4});
 }
 async function api(path, opts={}){
-  const res = await fetch(path, { ...opts,
-    headers: { "Content-Type":"application/json",
-      ...(state.token ? {Authorization:`Bearer ${state.token}`} : {}), ...(opts.headers||{}) } });
+  const res = await fetch(path, {
+    ...opts,
+    credentials: "same-origin",
+    headers: { "Content-Type":"application/json", ...(opts.headers||{}) },
+  });
   const data = await res.json().catch(()=>({}));
   if(!res.ok) throw Object.assign(new Error(data.error||("HTTP "+res.status)), {status:res.status, data});
   return data;
 }
+$("#logoutBtn").addEventListener("click", async ()=>{
+  try{
+    await fetch("/api/auth/logout", { method:"POST", credentials:"same-origin" });
+  }catch(_){}
+  location.href = "/";
+});
 
 /* ---------- privacy toggle ---------- */
 $("#privacyBtn").addEventListener("click", ()=>{
@@ -221,17 +248,17 @@ $("#parseBtn").addEventListener("click", async ()=>{
     const rowsHtml = []; let changed = 0, unchanged = 0, unknown = 0;
     for(const r of state.importRows){
       const cur = byCode.get(r.sku_code);
-      if(!cur){ unknown++; rowsHtml.push(`<tr><td class="sku">${r.sku_code}</td><td colspan="3"></td><td><span class="tag warn">كود غير معروف</span></td></tr>`); continue; }
+      if(!cur){ unknown++; rowsHtml.push(`<tr><td class="sku">${esc(r.sku_code)}</td><td colspan="3"></td><td><span class="tag warn">كود غير معروف</span></td></tr>`); continue; }
       let rowChanged = false;
       for(const f of fields){
         if(r[f] === undefined || r[f] === cur[f]) continue;
         rowChanged = true;
-        rowsHtml.push(`<tr><td class="sku">${r.sku_code}</td><td>${f}</td><td class="diff-old">${fmt(cur[f])}</td><td class="diff-new">${fmt(r[f])}</td><td><span class="tag">سيتغير</span></td></tr>`);
+        rowsHtml.push(`<tr><td class="sku">${esc(r.sku_code)}</td><td>${esc(f)}</td><td class="diff-old">${esc(fmtCell(cur[f]))}</td><td class="diff-new">${esc(fmtCell(r[f]))}</td><td><span class="tag">سيتغير</span></td></tr>`);
       }
       if(rowChanged) changed++; else unchanged++;
     }
     $("#importSummary").innerHTML =
-      `<b>${state.importRows.length}</b> صف — <b>${changed}</b> سيتغير، <b>${unchanged}</b> بدون تغيير، <b>${unknown}</b> كود غير معروف`;
+      `<b>${esc(state.importRows.length)}</b> صف — <b>${esc(changed)}</b> سيتغير، <b>${esc(unchanged)}</b> بدون تغيير، <b>${esc(unknown)}</b> كود غير معروف`;
     const tbl = $("#diffTable");
     tbl.classList.toggle("hidden", !rowsHtml.length);
     tbl.querySelector("tbody").innerHTML = rowsHtml.join("");
@@ -254,7 +281,7 @@ function editorRows(){
   const q = ($("#edQ").value || "").toLowerCase();
   return state.products.filter((p)=>{
     if($("#edUnpriced").checked && p.retail_price != null) return false;
-    if(q && !p.sku_code.toLowerCase().includes(q) &&
+    if(q && !String(p.sku_code || "").toLowerCase().includes(q) &&
         !(p.category_ar || "").includes($("#edQ").value)) return false;
     return true;
   });
@@ -262,19 +289,19 @@ function editorRows(){
 function renderEditor(){
   const rows = editorRows();
   $("#edTable tbody").innerHTML = rows.map((p)=>`
-    <tr data-sku="${p.sku_code}">
-      <td class="sku">${p.sku_code}</td>
-      <td>${p.category_ar || p.category_en || ""}</td>
-      <td class="cost-col"><input type="number" step="0.01" data-f="cost_price" value="${p.cost_price ?? ""}"></td>
-      <td class="cost-col"><input type="number" step="0.01" data-f="wholesale_price" value="${p.wholesale_price ?? ""}"></td>
-      <td><input type="number" step="0.01" data-f="retail_price" value="${p.retail_price ?? ""}"></td>
+    <tr data-sku="${esc(p.sku_code)}">
+      <td class="sku">${esc(p.sku_code)}</td>
+      <td>${esc(p.category_ar || p.category_en || "")}</td>
+      <td class="cost-col"><input type="number" step="0.01" data-f="cost_price" value="${esc(p.cost_price ?? "")}"></td>
+      <td class="cost-col"><input type="number" step="0.01" data-f="wholesale_price" value="${esc(p.wholesale_price ?? "")}"></td>
+      <td><input type="number" step="0.01" data-f="retail_price" value="${esc(p.retail_price ?? "")}"></td>
       <td><select data-f="stock_status">
         <option value="" ${!p.stock_status?"selected":""}>—</option>
         <option ${p.stock_status==="متوفر"?"selected":""}>متوفر</option>
         <option ${p.stock_status==="غير متوفر"?"selected":""}>غير متوفر</option>
         <option ${p.stock_status==="قريبا"?"selected":""}>قريبا</option>
       </select></td>
-      <td><input type="number" data-f="warranty_months" value="${p.warranty_months ?? ""}" style="width:76px"></td>
+      <td><input type="number" data-f="warranty_months" value="${esc(p.warranty_months ?? "")}" style="width:76px"></td>
       <td class="save-cell"><button type="button">حفظ</button></td>
     </tr>`).join("");
   document.querySelectorAll("#edTable tbody tr").forEach((tr)=>{
@@ -300,19 +327,22 @@ $("#edUnpriced").addEventListener("change", renderEditor);
 function renderReview(){
   const items = state.products.filter((p)=>p.needs_review);
   $("#revCount").textContent = items.length;
-  $("#reviewList").innerHTML = items.length ? items.map((p)=>`
-    <div class="review-item">
-      ${p.thumb_url ? `<img src="${p.thumb_url}" alt="">` : "<div></div>"}
+  $("#reviewList").innerHTML = items.length ? items.map((p)=>{
+    const thumb = safeUrl(p.thumb_url);
+    const pageHref = safeUrl(p.page_url);
+    return `<div class="review-item">
+      ${thumb ? `<img src="${esc(thumb)}" alt="">` : "<div></div>"}
       <div>
-        <div style="font-weight:800; direction:ltr; text-align:right">${p.sku_code}</div>
-        <div style="color:var(--steel-soft)">${p.category_ar || ""} — الأبعاد الخام في الكتالوج: ${p.raw_dimensions || "—"} (${p.raw_unit_detected || "؟"})</div>
-        <div>المقروء حالياً: ${p.width_cm ?? "—"} × ${p.depth_cm ?? "—"} × ${p.height_cm ?? "—"} سم</div>
+        <div style="font-weight:800; direction:ltr; text-align:right">${esc(p.sku_code)}</div>
+        <div style="color:var(--steel-soft)">${esc(p.category_ar || "")} — الأبعاد الخام في الكتالوج: ${esc(p.raw_dimensions || "—")} (${esc(p.raw_unit_detected || "؟")})</div>
+        <div>المقروء حالياً: ${esc(p.width_cm ?? "—")} × ${esc(p.depth_cm ?? "—")} × ${esc(p.height_cm ?? "—")} سم</div>
         <div class="row" style="margin-top:8px">
-          ${p.page_url ? `<a href="${p.page_url}" target="_blank" rel="noopener" style="color:var(--glacier); font-weight:700">فتح صفحة الكتالوج</a>` : ""}
-          <button class="btn" style="min-height:44px; padding:8px 16px" data-clear="${p.sku_code}" type="button">تم التحقق — مسح العلم</button>
+          ${pageHref ? `<a href="${esc(pageHref)}" target="_blank" rel="noopener noreferrer" style="color:var(--glacier); font-weight:700">فتح صفحة الكتالوج</a>` : ""}
+          <button class="btn" style="min-height:44px; padding:8px 16px" data-clear="${esc(p.sku_code)}" type="button">تم التحقق — مسح العلم</button>
         </div>
       </div>
-    </div>`).join("") : "<p>لا توجد أصناف بانتظار المراجعة 🎉</p>";
+    </div>`;
+  }).join("") : "<p>لا توجد أصناف بانتظار المراجعة 🎉</p>";
   document.querySelectorAll("[data-clear]").forEach((b)=> b.addEventListener("click", async ()=>{
     try{
       await api("/api/products/" + encodeURIComponent(b.dataset.clear),
@@ -338,13 +368,13 @@ $("#setSave").addEventListener("click", async ()=>{
       showroom_name_ar: $("#setName").value || null,
       phone_whatsapp: $("#setPhone").value || null,
       currency: $("#setCurrency").value,
-      vat_rate: Number($("#setVat").value || 15) / 100,
+      vat_rate: $("#setVat").value === "" ? NaN : Number($("#setVat").value) / 100,
     })});
     toast("تم حفظ الإعدادات");
   }catch(e){ toast("تعذر الحفظ"); }
 });
 
-/* ---------- boot ---------- */
+/* ---------- boot (HttpOnly cookie probe) ---------- */
 async function refresh(rerenderEditor = true){
   const snap = await api("/api/products/export-snapshot");
   state.products = snap.products || [];
@@ -352,7 +382,6 @@ async function refresh(rerenderEditor = true){
   renderReview();
 }
 (async ()=>{
-  if(!state.token){ $("#denied").classList.remove("hidden"); return; }
   try{
     const me = await api("/api/auth/me");
     state.role = me.role;

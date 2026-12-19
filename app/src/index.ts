@@ -87,6 +87,42 @@ async function requireAuth(env: Env, req: Request): Promise<Role | null> {
 
 // ---------------- auth routes ----------------
 
+export function isSameOriginMutation(req: Request): boolean {
+  const method = req.method.toUpperCase();
+  if (method !== "POST" && method !== "PATCH" && method !== "DELETE" && method !== "PUT") {
+    return true;
+  }
+  const expectedOrigin = new URL(req.url).origin;
+  const origin = req.headers.get("origin");
+  if (origin !== null) {
+    return origin === expectedOrigin;
+  }
+  const referer = req.headers.get("referer");
+  if (referer !== null) {
+    try {
+      return new URL(referer).origin === expectedOrigin;
+    } catch {
+      return false;
+    }
+  }
+  const fetchSite = req.headers.get("sec-fetch-site");
+  if (fetchSite !== null) {
+    return fetchSite === "same-origin" || fetchSite === "none";
+  }
+  // Non-browser API clients without Origin/Referer/Sec-Fetch-Site headers pass.
+  return true;
+}
+
+export function clampPagination(
+  limitRaw: string | null, offsetRaw: string | null,
+): { limit: number; offset: number } {
+  const parsedLimit = parseInt(limitRaw ?? "", 10);
+  const limit = Math.min(200, Math.max(1, Number.isFinite(parsedLimit) ? parsedLimit : 60));
+  const parsedOffset = parseInt(offsetRaw ?? "", 10);
+  const offset = Math.max(0, Number.isFinite(parsedOffset) ? parsedOffset : 0);
+  return { limit, offset };
+}
+
 async function login(env: Env, req: Request): Promise<Response> {
   const ip = req.headers.get("cf-connecting-ip") || "local";
   if (await rateLimited(env, `login:${ip}`, 10, 900)) {
@@ -100,8 +136,15 @@ async function login(env: Env, req: Request): Promise<Response> {
   if (!role) return err(401, "invalid_pin");
   const token = await issueToken(env, role);
   const secure = new URL(req.url).protocol === "https:" ? "; Secure" : "";
-  return json({ token, role }, 200, {
+  return json({ ok: true, role }, 200, {
     "Set-Cookie": `bardlens_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax${secure}; Max-Age=${12 * 3600}`,
+  });
+}
+
+function logout(req: Request): Response {
+  const secure = new URL(req.url).protocol === "https:" ? "; Secure" : "";
+  return json({ ok: true }, 200, {
+    "Set-Cookie": `bardlens_session=; Path=/; HttpOnly; SameSite=Lax${secure}; Max-Age=0`,
   });
 }
 
@@ -115,8 +158,10 @@ const FILTER_COLS: Record<string, string> = {
 async function listProducts(env: Env, req: Request, role: Role): Promise<Response> {
   const u = new URL(req.url);
   const q = u.searchParams.get("q") || "";
-  const limit = Math.min(parseInt(u.searchParams.get("limit") || "60", 10) || 60, 200);
-  const offset = parseInt(u.searchParams.get("offset") || "0", 10) || 0;
+  const { limit, offset } = clampPagination(
+    u.searchParams.get("limit"),
+    u.searchParams.get("offset"),
+  );
   const where: string[] = ["p.tenant_id = ?"];
   const binds: unknown[] = [TENANT];
   for (const [param, col] of Object.entries(FILTER_COLS)) {
@@ -204,32 +249,90 @@ const PATCHABLE = ["cost_price", "wholesale_price", "retail_price",
   "min_price", "stock_qty", "stock_status", "warranty_months",
   "notes_ar", "needs_review"] as const;
 
+const STOCK_STATUS_ALLOWLIST = ["متوفر", "غير متوفر", "قريبا"] as const;
+const PRICE_FIELDS = ["cost_price", "wholesale_price", "retail_price", "min_price"] as const;
+const MAX_PRICE = 10_000_000;
+
+export function validateProductPatch(
+  raw: Row,
+): { ok: true; patch: Row } | { ok: false; error: string } {
+  const patch: Row = {};
+  for (const field of PRICE_FIELDS) {
+    if (!(field in raw)) continue;
+    if (raw[field] === null) {
+      patch[field] = null;
+      continue;
+    }
+    const v = raw[field];
+    const n = typeof v === "number" ? v : (typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);
+    if (!Number.isFinite(n) || n <= 0 || n > MAX_PRICE) {
+      return { ok: false, error: `${field}_must_be_positive` };
+    }
+    patch[field] = n;
+  }
+  if ("stock_qty" in raw) {
+    if (raw.stock_qty === null) {
+      patch.stock_qty = null;
+    } else {
+      const v = raw.stock_qty;
+      const sq = typeof v === "number" ? v : (typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);
+      if (!Number.isFinite(sq) || sq < 0 || sq > 1_000_000 || !Number.isInteger(sq)) {
+        return { ok: false, error: "stock_qty_must_be_non_negative_integer" };
+      }
+      patch.stock_qty = sq;
+    }
+  }
+  if ("warranty_months" in raw) {
+    if (raw.warranty_months === null) {
+      patch.warranty_months = null;
+    } else {
+      const v = raw.warranty_months;
+      const wm = typeof v === "number" ? v : (typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);
+      if (!Number.isFinite(wm) || wm < 0 || wm > 240 || !Number.isInteger(wm)) {
+        return { ok: false, error: "invalid_warranty_months" };
+      }
+      patch.warranty_months = wm;
+    }
+  }
+  if ("stock_status" in raw) {
+    if (raw.stock_status === null) {
+      patch.stock_status = null;
+    } else if (
+      typeof raw.stock_status === "string" &&
+      (STOCK_STATUS_ALLOWLIST as readonly string[]).includes(raw.stock_status)
+    ) {
+      patch.stock_status = raw.stock_status;
+    } else {
+      return { ok: false, error: "invalid_stock_status" };
+    }
+  }
+  if ("notes_ar" in raw) {
+    if (raw.notes_ar === null) {
+      patch.notes_ar = null;
+    } else if (typeof raw.notes_ar === "string" && raw.notes_ar.length <= 2000) {
+      patch.notes_ar = raw.notes_ar;
+    } else {
+      return { ok: false, error: "invalid_notes" };
+    }
+  }
+  if ("needs_review" in raw) {
+    patch.needs_review = raw.needs_review ? 1 : 0;
+  }
+  return { ok: true, patch };
+}
+
 async function patchProduct(
   env: Env, sku: string, req: Request): Promise<Response> {
-  const body = (await req.json().catch(() => ({}))) as Row;
-  // min_price floor: null clears it; otherwise a finite number > 0.
-  if ("min_price" in body && body.min_price !== null) {
-    const mp = Number(body.min_price);
-    if (!Number.isFinite(mp) || mp <= 0) {
-      return err(400, "min_price_must_be_positive");
-    }
-    body.min_price = mp;
-  }
-  // stock_qty: null clears it (unknown); otherwise a non-negative
-  // integer — a fraction is refused, never truncated.
-  if ("stock_qty" in body && body.stock_qty !== null) {
-    const sq = Number(body.stock_qty);
-    if (!Number.isFinite(sq) || sq < 0 || !Number.isInteger(sq)) {
-      return err(400, "stock_qty_must_be_non_negative_integer");
-    }
-    body.stock_qty = sq;
-  }
+  const rawBody = (await req.json().catch(() => ({}))) as Row;
+  const validated = validateProductPatch(rawBody);
+  if (!validated.ok) return err(400, validated.error);
+  const body = validated.patch;
   const sets: string[] = [];
   const binds: unknown[] = [];
   for (const col of PATCHABLE) {
     if (col in body) {
       sets.push(`${col} = ?`);
-      binds.push(col === "needs_review" ? (body[col] ? 1 : 0) : body[col]);
+      binds.push(body[col]);
     }
   }
   if (!sets.length) return err(400, "no_fields");
@@ -354,8 +457,62 @@ async function getSettings(env: Env): Promise<Response> {
   return json({ settings: t });
 }
 
+const CURRENCY_ALLOWLIST = ["SAR", "EGP", "USD", "AED"] as const;
+
+export function validateSettingsPatch(
+  raw: Row,
+): { ok: true; patch: Row } | { ok: false; error: string } {
+  const patch: Row = {};
+  if ("vat_rate" in raw) {
+    const v = raw.vat_rate;
+    const rate = typeof v === "number" ? v : (typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);
+    if (!Number.isFinite(rate) || rate < 0 || rate > 0.40) {
+      return { ok: false, error: "invalid_vat_rate" };
+    }
+    patch.vat_rate = rate;
+  }
+  if ("currency" in raw) {
+    if (
+      typeof raw.currency === "string" &&
+      (CURRENCY_ALLOWLIST as readonly string[]).includes(raw.currency)
+    ) {
+      patch.currency = raw.currency;
+    } else {
+      return { ok: false, error: "invalid_currency" };
+    }
+  }
+  if ("showroom_name_ar" in raw) {
+    if (raw.showroom_name_ar === null) {
+      patch.showroom_name_ar = null;
+    } else if (typeof raw.showroom_name_ar === "string") {
+      const s = raw.showroom_name_ar.trim();
+      if (s.length > 120) return { ok: false, error: "invalid_showroom_name" };
+      patch.showroom_name_ar = s || null;
+    } else {
+      return { ok: false, error: "invalid_showroom_name" };
+    }
+  }
+  if ("phone_whatsapp" in raw) {
+    if (raw.phone_whatsapp === null) {
+      patch.phone_whatsapp = null;
+    } else if (typeof raw.phone_whatsapp === "string") {
+      const s = raw.phone_whatsapp.trim();
+      if (s.length > 32 || !/^[+\d\s()-]{0,32}$/.test(s)) {
+        return { ok: false, error: "invalid_phone_whatsapp" };
+      }
+      patch.phone_whatsapp = s || null;
+    } else {
+      return { ok: false, error: "invalid_phone_whatsapp" };
+    }
+  }
+  return { ok: true, patch };
+}
+
 async function patchSettings(env: Env, req: Request): Promise<Response> {
-  const body = (await req.json().catch(() => ({}))) as Row;
+  const rawBody = (await req.json().catch(() => ({}))) as Row;
+  const validated = validateSettingsPatch(rawBody);
+  if (!validated.ok) return err(400, validated.error);
+  const body = validated.patch;
   const cols = ["showroom_name_ar", "phone_whatsapp", "currency", "vat_rate"] as const;
   const sets: string[] = [];
   const binds: unknown[] = [];
@@ -616,15 +773,20 @@ async function route(
     }
 
     if (path === "/api/health") return health(env);
+    // WhatsApp webhook has its own secret + staff-whitelist auth (not browser cookies).
+    if (path === "/api/whatsapp/webhook" && req.method === "POST") {
+      return handleWhatsAppWebhook(env, req, ctx);
+    }
+    // Lightweight CSRF protection alongside SameSite=Lax cookies.
+    if (!isSameOriginMutation(req)) {
+      return err(403, "csrf_origin_mismatch");
+    }
     if (path === "/api/auth/login" && req.method === "POST") return login(env, req);
+    if (path === "/api/auth/logout" && req.method === "POST") return logout(req);
     // Assets do their own auth (session token OR signed URL) — must run
     // before the global gate below.
     if (path.startsWith("/api/assets/") && req.method === "GET") {
       return serveAsset(env, req);
-    }
-    // WhatsApp webhook has its own secret + staff-whitelist auth.
-    if (path === "/api/whatsapp/webhook" && req.method === "POST") {
-      return handleWhatsAppWebhook(env, req, ctx);
     }
 
     const role = await requireAuth(env, req);

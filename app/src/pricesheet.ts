@@ -37,8 +37,18 @@ const MAX_ROWS = 500;
 
 export function parsePrice(v: unknown): number | undefined {
   if (v == null) return undefined;
-  const n = typeof v === "number" ? v
-    : Number(normalizeDigits(String(v)).replace(/[^0-9.]/g, ""));
+  let n: number;
+  if (typeof v === "number") {
+    n = v;
+  } else {
+    const raw = normalizeDigits(String(v)).trim();
+    if (!raw) return undefined;
+    // Reject negative values BEFORE stripping punctuation so "-500" never becomes 500.
+    if (/^[-−–]/.test(raw)) return undefined;
+    const cleaned = raw.replace(/[^0-9.]/g, "");
+    if (!cleaned || cleaned === ".") return undefined;
+    n = Number(cleaned);
+  }
   return Number.isFinite(n) && n > 0 && n <= 10_000_000 ? n : undefined;
 }
 

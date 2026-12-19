@@ -297,11 +297,33 @@ const DUR = REDUCED ? 0 : 0.32;
 
 const $ = (s) => document.querySelector(s);
 const state = {
-  token: localStorage.getItem("bl_token") || null,
   role: null, tenant: null, products: [],
   biz: "", hint: "", vatIncl: false,
   famData: null, famIdx: 0, curSku: null, drawerSku: null,
 };
+
+function esc(s){
+  return String(s ?? "")
+    .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+    .replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+}
+function safeUrl(u, opts){
+  if(typeof u !== "string") return "";
+  const s = u.trim();
+  if(!s) return "";
+  if(s.startsWith("/") && !s.startsWith("//")) return s;
+  try{
+    const parsed = new URL(s, location.origin);
+    if(parsed.origin === location.origin && (parsed.protocol === "https:" || parsed.protocol === "http:")){
+      return parsed.pathname + parsed.search + parsed.hash;
+    }
+    if(opts && opts.allowWa && parsed.protocol === "https:" && parsed.hostname === "wa.me"){
+      return parsed.href;
+    }
+  }catch(_){}
+  return "";
+}
+const COOLING_CLASSES = new Set(["cooler","freezer","dual"]);
 
 /* ---------- Arabic normalization (identical rules to the server) ---------- */
 function normalizeAr(s){
@@ -315,7 +337,7 @@ function normalizeAr(s){
 }
 const codeKey = (c)=>String(c||"").toLowerCase().replace(/[^a-z0-9]/g,"");
 const fmt = (n)=> n==null ? null : Number(n).toLocaleString("en-US",{maximumFractionDigits:2});
-const curLabel = ()=> state.tenant?.currency === "EGP" ? "ج.م" : "ر.س";
+const curLabel = ()=> state.tenant?.currency === "EGP" ? "ج.م" : state.tenant?.currency === "USD" ? "USD" : state.tenant?.currency === "AED" ? "د.إ" : "ر.س";
 const vatRate = ()=> Number(state.tenant?.vat_rate ?? 0.15);
 function priceShown(p){
   if(p.retail_price == null) return null;
@@ -339,15 +361,15 @@ function toast(msg){
   gsap.to(t, {autoAlpha:0, duration:DUR, delay:2.2});
 }
 
-/* ---------- API ---------- */
+/* ---------- API (HttpOnly cookie-only auth) ---------- */
 async function api(path, opts={}){
   const res = await fetch(path, {
     ...opts,
+    credentials: "same-origin",
     headers: { "Content-Type":"application/json",
-      ...(state.token ? {Authorization:`Bearer ${state.token}`} : {}),
       ...(opts.headers||{}) },
   });
-  if(res.status === 401 && state.token){ logout(); throw new Error("انتهت الجلسة"); }
+  if(res.status === 401 && state.role){ showLoggedOut(); throw new Error("انتهت الجلسة"); }
   const data = await res.json().catch(()=>({}));
   if(!res.ok) throw Object.assign(new Error(data.error||("HTTP "+res.status)), {status:res.status, data});
   return data;
@@ -397,11 +419,16 @@ function applySnapshot(snap){
 }
 
 /* ---------- auth ---------- */
-function logout(){
-  localStorage.removeItem("bl_token");
-  state.token = null; state.role = null;
+function showLoggedOut(){
+  state.role = null;
   $("#appView").classList.add("hidden");
   $("#loginView").classList.remove("hidden");
+}
+async function logout(){
+  try{
+    await fetch("/api/auth/logout", { method:"POST", credentials:"same-origin" });
+  }catch(_){}
+  showLoggedOut();
 }
 $("#logoutBtn").addEventListener("click", logout);
 $("#loginForm").addEventListener("submit", async (e)=>{
@@ -409,12 +436,12 @@ $("#loginForm").addEventListener("submit", async (e)=>{
   const pin = $("#pinInput").value.trim();
   $("#loginErr").textContent = "";
   try{
-    const res = await fetch("/api/auth/login", { method:"POST",
+    const res = await fetch("/api/auth/login", { method:"POST", credentials:"same-origin",
       headers:{"Content-Type":"application/json"}, body: JSON.stringify({pin}) });
     const data = await res.json().catch(()=>({}));
     if(!res.ok) throw new Error(res.status === 429 ? "محاولات كثيرة — انتظر ربع ساعة" : "رمز الدخول غير صحيح");
-    state.token = data.token; state.role = data.role;
-    localStorage.setItem("bl_token", data.token);
+    state.role = data.role;
+    $("#pinInput").value = "";
     await enterApp();
   }catch(err){ $("#loginErr").textContent = err.message; }
 });
@@ -446,14 +473,15 @@ document.querySelectorAll(".hint-chip").forEach((c)=> c.addEventListener("click"
 /* ---------- product cards ---------- */
 function cardHTML(p){
   const price = priceShown(p);
-  return `<button class="card" data-sku="${p.sku_code}" type="button">
-    ${p.thumb_url ? `<img src="${p.thumb_url}" alt="" loading="lazy">` : `<img alt="">`}
+  const thumb = safeUrl(p.thumb_url);
+  return `<button class="card" data-sku="${esc(p.sku_code)}" type="button">
+    ${thumb ? `<img src="${esc(thumb)}" alt="" loading="lazy">` : `<img alt="">`}
     <span>
-      <span class="sku">${p.sku_code}</span>
-      <span class="cat">${p.category_ar || p.category_en || ""}${p.needs_review ? ' · <span style="color:var(--amber);font-weight:700">يحتاج مراجعة</span>' : ""}</span>
-      <span class="dims">${dimsText(p)}</span>
+      <span class="sku">${esc(p.sku_code)}</span>
+      <span class="cat">${esc(p.category_ar || p.category_en || "")}${p.needs_review ? ' · <span style="color:var(--amber);font-weight:700">يحتاج مراجعة</span>' : ""}</span>
+      <span class="dims">${esc(dimsText(p))}</span>
       <span class="foot">
-        ${price != null ? `<span class="price">${fmt(price)} <small>${curLabel()}${state.vatIncl ? " شامل الضريبة" : ""}</small></span>` : `<span class="price" style="color:var(--amber);font-size:16px">غير مسعّر</span>`}
+        ${price != null ? `<span class="price">${esc(fmt(price))} <small>${esc(curLabel())}${state.vatIncl ? " شامل الضريبة" : ""}</small></span>` : `<span class="price" style="color:var(--amber);font-size:16px">غير مسعّر</span>`}
         ${stockBadge(p)}
       </span>
     </span>
@@ -582,45 +610,49 @@ function renderIdentifyResult(data, preselectSku){
   const fp = state.famData.fingerprint;
   const price = priceShown(p);
   const conf = fp?.confidence != null ? Math.round(fp.confidence * 100) : null;
+  const heroImg = safeUrl(p.thumb_url) || safeUrl(p.page_url);
+  const pageHref = safeUrl(p.page_url);
+  const waHref = safeUrl(waLink(p), { allowWa: true });
   $("#famBody").innerHTML = `
     <div class="result-grid">
-      ${p.page_url ? `<img src="${p.thumb_url || p.page_url}" alt="">` : ""}
+      ${heroImg ? `<img src="${esc(heroImg)}" alt="">` : ""}
       <div>
         <div class="badges">
-          ${conf != null ? `<span class="badge conf">ثقة ${conf}%</span>` : ""}
-          ${state.famData.engine ? `<span class="badge">${ENGINE_AR[state.famData.engine] || state.famData.engine}</span>` : ""}
+          ${conf != null ? `<span class="badge conf">ثقة ${esc(conf)}%</span>` : ""}
+          ${state.famData.engine ? `<span class="badge">${esc(ENGINE_AR[state.famData.engine] || state.famData.engine)}</span>` : ""}
           ${state.famData.match_type === "nameplate_exact" ? `<span class="badge conf">مطابقة كود مباشرة</span>` : ""}
           ${p.needs_review ? `<span class="badge warn">يحتاج مراجعة المالك</span>` : ""}
         </div>
-        <div class="sku-title">${p.sku_code}</div>
-        <div class="cat-line">${p.category_ar || ""} — ${p.brand || ""}</div>
-        ${fp?.reasoning_ar ? `<div class="reason">${fp.reasoning_ar}</div>` : ""}
+        <div class="sku-title">${esc(p.sku_code)}</div>
+        <div class="cat-line">${esc(p.category_ar || "")} — ${esc(p.brand || "")}</div>
+        ${fp?.reasoning_ar ? `<div class="reason">${esc(fp.reasoning_ar)}</div>` : ""}
       </div>
     </div>
     <div class="pills" id="variantPills">
       ${fam.products.map((v)=>{
         const mode = v.cooling_mode === "freezer" ? "تجميد" : v.cooling_mode === "cooler" ? "تبريد" : v.cooling_mode === "dual" ? "تبريد/تجميد" : "";
-        return `<button class="pill ${v.sku_code===sku?"on "+(v.cooling_mode||""):""}" data-sku="${v.sku_code}" type="button">${v.sku_code}<small>${mode}${v.width_cm ? " — " + v.width_cm + " سم" : ""}</small></button>`;
+        const modeCls = COOLING_CLASSES.has(v.cooling_mode) ? v.cooling_mode : "";
+        return `<button class="pill ${v.sku_code===sku?"on "+modeCls:""}" data-sku="${esc(v.sku_code)}" type="button">${esc(v.sku_code)}<small>${esc(mode)}${v.width_cm ? " — " + esc(v.width_cm) + " سم" : ""}</small></button>`;
       }).join("")}
     </div>
     <div id="variantDetail">
       <div class="spec-grid">
-        <div><b>الأبعاد (عرض × عمق × ارتفاع)</b>${dimsText(p)}</div>
-        <div><b>الكمبروسور</b>${p.compressor_brand || "—"}</div>
-        <div><b>درجة الحرارة</b>${p.temp_range_c || "—"}</div>
-        <div><b>السعة</b>${p.volume_liters ? p.volume_liters + " لتر" : "—"}</div>
-        <div><b>عدد الأبواب</b>${p.door_count ?? "—"}</div>
-        <div><b>الحالة</b>${p.stock_status || "—"}</div>
+        <div><b>الأبعاد (عرض × عمق × ارتفاع)</b>${esc(dimsText(p))}</div>
+        <div><b>الكمبروسور</b>${esc(p.compressor_brand || "—")}</div>
+        <div><b>درجة الحرارة</b>${esc(p.temp_range_c || "—")}</div>
+        <div><b>السعة</b>${p.volume_liters ? esc(p.volume_liters) + " لتر" : "—"}</div>
+        <div><b>عدد الأبواب</b>${esc(p.door_count ?? "—")}</div>
+        <div><b>الحالة</b>${esc(p.stock_status || "—")}</div>
       </div>
-      ${(p.features_ar && p.features_ar.length) ? `<ul class="feat-list">${p.features_ar.slice(0,5).map((f)=>`<li>${f}</li>`).join("")}</ul>` : ""}
+      ${(p.features_ar && p.features_ar.length) ? `<ul class="feat-list">${p.features_ar.slice(0,5).map((f)=>`<li>${esc(f)}</li>`).join("")}</ul>` : ""}
       <div class="price-row">
         ${price != null
-          ? `<div class="price-big">${fmt(price)} <small>${curLabel()}</small></div>`
+          ? `<div class="price-big">${esc(fmt(price))} <small>${esc(curLabel())}</small></div>`
           : `<div class="price-na">السعر غير مُدخل بعد</div>`}
-        <label class="vat-toggle"><input type="checkbox" id="vatToggle" ${state.vatIncl?"checked":""}> شامل الضريبة (${Math.round(vatRate()*100)}%)</label>
+        <label class="vat-toggle"><input type="checkbox" id="vatToggle" ${state.vatIncl?"checked":""}> شامل الضريبة (${esc(Math.round(vatRate()*100))}%)</label>
       </div>
-      <a class="btn-wa" href="${waLink(p)}" target="_blank" rel="noopener">إرسال عرض سعر واتساب</a>
-      ${p.page_url ? `<a class="btn-page" href="${p.page_url}" target="_blank" rel="noopener">صورة صفحة الكتالوج الأصلية</a>` : ""}
+      ${waHref ? `<a class="btn-wa" href="${esc(waHref)}" target="_blank" rel="noopener noreferrer">إرسال عرض سعر واتساب</a>` : ""}
+      ${pageHref ? `<a class="btn-page" href="${esc(pageHref)}" target="_blank" rel="noopener noreferrer">صورة صفحة الكتالوج الأصلية</a>` : ""}
       ${state.role === "owner" ? `<button class="btn-edit" id="quickEditBtn" type="button">تعديل السعر والحالة</button>` : ""}
     </div>`;
   document.querySelectorAll("#variantPills .pill").forEach((el)=>{
@@ -693,9 +725,10 @@ $("#quoteCreate").addEventListener("click", async ()=>{
     const data = await api("/api/quotes", { method:"POST",
       body: JSON.stringify({ customer_name: $("#quoteCustomer").value.trim() || undefined, items }) });
     st.textContent = "";
+    const quoteHref = safeUrl(data.url);
     $("#quoteResult").innerHTML =
-      `<p>تم إنشاء <b>${data.quote.quote_no}</b> — الإجمالي شامل الضريبة: <b>${data.quote.total}</b></p>` +
-      (data.url ? `<p><a href="${data.url}" target="_blank" rel="noopener">فتح العرض للطباعة / المشاركة</a></p>` : "");
+      `<p>تم إنشاء <b>${esc(data.quote.quote_no)}</b> — الإجمالي شامل الضريبة: <b>${esc(data.quote.total)}</b></p>` +
+      (quoteHref ? `<p><a href="${esc(quoteHref)}" target="_blank" rel="noopener noreferrer">فتح العرض للطباعة / المشاركة</a></p>` : "");
   } catch(e) {
     st.textContent = "تعذّر إنشاء العرض: " + (e.message || e) +
       " — تأكد أن كل الموديلات موجودة ومسعّرة.";
@@ -704,13 +737,11 @@ $("#quoteCreate").addEventListener("click", async ()=>{
 window.addEventListener("online", ()=> $("#offlineNote").classList.add("hidden"));
 window.addEventListener("offline", ()=> $("#offlineNote").classList.remove("hidden"));
 (async ()=>{
-  if(state.token){
-    try{
-      const me = await api("/api/auth/me");
-      state.role = me.role;
-      await enterApp();
-    }catch(e){ logout(); }
-  }
+  try{
+    const me = await api("/api/auth/me");
+    state.role = me.role;
+    await enterApp();
+  }catch(e){ showLoggedOut(); }
 })();
 </script>
 </body>

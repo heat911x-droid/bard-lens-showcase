@@ -81,11 +81,19 @@ function unb64(s: string): Uint8Array {
 /** Hash format: pbkdf2$<iterations>$<salt b64>$<hash b64> (see scripts/hash_pin.mjs). */
 export async function verifyPin(pin: string, stored: string): Promise<boolean> {
   try {
-    const [scheme, iterStr, saltB64, hashB64] = stored.split("$");
+    if (typeof pin !== "string" || !pin || typeof stored !== "string") return false;
+    const parts = stored.split("$");
+    if (parts.length !== 4) return false;
+    const [scheme, iterStr, saltB64, hashB64] = parts;
     if (scheme !== "pbkdf2") return false;
-    const iterations = parseInt(iterStr, 10) || 100000;
+    if (!/^\d+$/.test(iterStr)) return false;
+    const iterations = Number(iterStr);
+    if (!Number.isInteger(iterations) || iterations < 10_000 || iterations > 300_000) {
+      return false;
+    }
     const salt = unb64(saltB64);
     const expected = unb64(hashB64);
+    if (salt.length < 8 || expected.length < 16) return false;
     const key = await crypto.subtle.importKey("raw", enc.encode(pin), "PBKDF2", false, ["deriveBits"]);
     const bits = await crypto.subtle.deriveBits(
       { name: "PBKDF2", salt: salt as BufferSource, iterations, hash: "SHA-256" },
